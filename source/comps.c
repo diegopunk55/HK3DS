@@ -1063,10 +1063,16 @@ int uo_nail_hits(float x0, float y0, float x1, float y1, int swing, float angle,
             UComp *nb = uo_comp(o, C_NONBOUNCER); if (nb && nb->en && fb(nb, "active", true)) res |= 2;
         }
         if (br && o->lastSwing != swing) { o->lastSwing = swing; comp2_hit(o, angle, ATK_NAIL, uo_slash_obj()); res |= 1; continue; }
-        if (o->lastSwing != swing && (hm || o->nfsm)) {
+        if (o->lastSwing != swing && (hm || o->nfsm || o->layer == 11)) {
             o->lastSwing = swing;
             uo_set_event_sender(uo_slash_obj());
             uo_send_event(o, "TAKE DAMAGE");          // the nail's damages_enemy FSM
+            if (!hm && !br && o->layer == 11) {        // HitTaker.Hit goes up to two parents: the Mawlek's head hurts its body
+                UObj *q = o->parent;
+                for (int up = 0; q && up < 2; up++, q = q->parent) if (uo_comp(q, C_HEALTH) || comp2_is_responder(q)) break;
+                if (q && uo_comp(q, C_HEALTH)) { if (!hm_is_dead(q) && hm_hit(q, damage, angle, ATK_NAIL, 1)) res |= 4; }
+                else if (q && q->lastSwing != swing) { q->lastSwing = swing; comp2_hit(q, angle, ATK_NAIL, uo_slash_obj()); }
+            }
             if (hm && !hm_is_dead(o) && hm_hit(o, damage, angle, ATK_NAIL, 1)) res |= 4;
             else if (hm) {      // the log says why a swing that touched an enemy did nothing (playtest: "my nail doesn't hurt them")
                 static int told; static char lastRoom[32];
