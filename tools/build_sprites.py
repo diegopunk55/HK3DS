@@ -103,6 +103,16 @@ class SpriteSet:
         return pages
 
 GO = f'{EX}/GameObject'
+def library(base, *clips):
+    """the prefab holding the tk2d animation library of `base` with these clips (its _N number changes between exports)"""
+    from hkcommon import numbered_prefab
+    def ok(p):
+        try: lib = load_library(p)
+        except Exception: return False
+        return bool(lib) and all(c in lib for c in clips)
+    p = numbered_prefab(base, ok)
+    if not p: raise SystemExit(f'no {base}*.prefab in {GO} holds an animation library with {", ".join(clips) or "clips"}')
+    return p
 
 KNIGHT_CLIPS = ['Idle', 'Run', 'Run To Idle', 'Turn', 'Airborne', 'Land', 'HardLand', 'Slash', 'SlashAlt', 'UpSlash', 'DownSlash',
                 'SlashEffect', 'SlashEffectAlt', 'UpSlashEffect', 'DownSlashEffect', 'Dash', 'Dash To Idle', 'Dash Effect',
@@ -113,17 +123,17 @@ KNIGHT_CLIPS = ['Idle', 'Run', 'Run To Idle', 'Turn', 'Airborne', 'Land', 'HardL
 
 def build_knight(out):
     s = SpriteSet(0.25)
-    s.add_library(f'{GO}/Knight_1.prefab', None)      # every clip: the Knight's FSMs (spells, superdash, dream nail...) play them
+    s.add_library(library('Knight', 'Idle', 'Run', 'Slash', 'Focus'), None)      # every clip: the Knight's FSMs (spells, superdash, dream nail...) play them
     s.write(out)
 
 def build_enemies(out):
     s = SpriteSet(0.25)
-    s.add_library(f'{GO}/Crawler.prefab', None, 'Crawler ')
-    s.add_library(f'{GO}/Buzzer_0.prefab', None, 'Buzzer ')
-    s.add_library(f'{GO}/Geo_0.prefab', ['Small Idle', 'Small Air', 'Med Idle', 'Med Air', 'Get'], 'Geo ')
+    s.add_library(library('Crawler'), None, 'Crawler ')
+    s.add_library(library('Buzzer'), None, 'Buzzer ')
+    s.add_library(library('Geo', 'Small Idle', 'Get'), ['Small Idle', 'Small Air', 'Med Idle', 'Med Air', 'Get'], 'Geo ')
     s.add_library(f'{GO}/Geo Rocks Green.prefab', None, 'GeoRock ')
     s.add_library(f'{GO}/Chest Anim.prefab', None, 'Chest ')
-    s.add_library(f'{GO}/Hollow Shade_0.prefab', ['Idle', 'Fly', 'Slash Antic', 'Slash', 'Death', 'Startle', 'Appear'], 'Shade ')
+    s.add_library(library('Hollow Shade', 'Idle', 'Slash'), ['Idle', 'Fly', 'Slash Antic', 'Slash', 'Death', 'Startle', 'Appear'], 'Shade ')
     s.write(out)
 
 def build_hud(out):

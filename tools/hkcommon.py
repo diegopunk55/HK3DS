@@ -23,6 +23,25 @@ def export_ids():
     p = os.path.join(LOOKUPS, 'export_ids.json')
     return json.load(open(p)) if os.path.exists(p) else {}
 
+def numbered_prefab(base, test):
+    """AssetRipper numbers prefabs that share a name (Buzzer.prefab, Buzzer_0.prefab, Buzzer_1.prefab...) in an order
+    that changes between exports: the Buzzer's animation library was Buzzer_0 in one export and Buzzer_1 in the next,
+    and gamedata crashed on it. The first of them for which test(path) holds, else None."""
+    num = lambda p: int(re.search(r'_(\d+)\.prefab$', p).group(1)) if re.search(r'_(\d+)\.prefab$', p) else -1
+    cands = [f'{EX}/GameObject/{base}.prefab'] + sorted(glob.glob(f'{EX}/GameObject/{glob.escape(base)}_[0-9]*.prefab'), key=num)
+    for p in cands:
+        if os.path.exists(p) and test(p): return p
+    return None
+
+def prefab_with(base, *texts):
+    """numbered_prefab: the one whose text holds all of `texts`"""
+    def test(p):
+        t = open(p, encoding='utf-8', errors='ignore').read()
+        return all(x in t for x in texts)
+    p = numbered_prefab(base, test)
+    if not p: raise SystemExit(f'no {base}*.prefab in {EX}/GameObject holds {", ".join(texts)}')
+    return p
+
 def load_yaml_docs(path):
     src = open(path, encoding='utf-8').read()
     parts = re.split(r'^--- !u!(\d+) &(-?\d+).*$', src, flags=re.M)

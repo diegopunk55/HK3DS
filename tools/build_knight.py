@@ -6,10 +6,10 @@ The runtime maps the tree's root onto its HeroController stand-in.
 import sys, os, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_objs as BO
-from hkcommon import EX
+from hkcommon import EX, prefab_with
 
 def main(out):
-    doc = BO.Doc(f'{EX}/GameObject/Knight_0.prefab')
+    doc = BO.Doc(prefab_with('Knight', 'name: Spell Control', 'm_Name: HeroLight'))    # Knight_0 in the exports so far
     root = next(g for g in doc.go if doc.parent(g) is None)
     ex = BO.Exporter(); ex.pending_clips = set()
     tree = ex.export_tree(doc, [root])
