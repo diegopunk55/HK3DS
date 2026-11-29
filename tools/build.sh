@@ -218,7 +218,7 @@ step_gamedata() {
   && "$PY" pantheons.py "$R" && "$PY" gg_doors.py "$R" \
   && "$PY" additive.py "$X/additive.txt" && "$PY" area_titles.py "$X/area_titles.txt" \
   && cp data/gg_statues.txt "$X/" && cp "$(lookup music_cues.txt)" "$X/music_cues.txt" \
-  && "$PY" build_music.py "$R/music" \
+  && "$PY" build_music.py "$R/music" && "$PY" code_sfx.py "$R" "$TOP/source" \
   && "$PY" zwrap.py "$G"/knight.spr "$G"/enemies.spr "$G"/hud.spr "$G"/ui.spr "$G"/dialog.spr "$G"/font_text.spr \
                     "$G"/font_menu.spr "$G"/font_big.spr "$G"/stagmenu.spr \
   || return 1
