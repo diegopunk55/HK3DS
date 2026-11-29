@@ -1238,6 +1238,20 @@ void act_enter(Fsm *f, FsmAct *a) {
     case A_DestroyObject: o = GO("gameObject"); if (alive(o)) { float d = PF("delay", 0); if (d <= 0) uo_destroy(o); else uo_destroy_after(o, d); } FIN(); break;
     case A_DestroySelf: case A_RecycleSelf: FIN(); uo_destroy(f->owner); break;
     case A_SetMeshRenderer: o = GO("gameObject"); if (o) o->mr = PB("active", false); FIN(); break;
+    case A_SetProperty: {    // a component's "enabled": the Mawlek's arms switch their PolygonCollider2D on only for the swipe
+        // (without it the swipe-sized hitbox stayed on around the small idle arms and he couldn't be reached without a hit)
+        JVal *tp = praw(a, "targetProperty"), *tg = tp ? jget(tp, "target") : NULL;
+        const char *prop = tp ? jstr(jget(tp, "property"), "") : "", *ty = tp ? jstr(jget(tp, "type"), "") : "";
+        o = jv_go(f, tg);
+        if (o && !strcmp(prop, "enabled") && strstr(ty, "Collider2D")) {
+            int ci = jint(jget(tg, "col"), -1);
+            if (ci < 0) {       // held in a variable: the object's first collider of that kind
+                int want = strstr(ty, "Polygon") ? COL_POLY : strstr(ty, "Box") ? COL_BOX : strstr(ty, "Circle") ? COL_CIRCLE : COL_EDGE;
+                for (int i = 0; i < o->ncol; i++) if (o->col[i].t == want && !o->col[i].sprBox) { ci = i; break; }
+            }
+            if (ci >= 0 && ci < o->ncol) o->col[ci].en = jv_bool(f, jget(tp, "b"), false);
+        }
+        FIN(); break; }
     case A_SetCollider: case A_SetPolygonCollider: {
         o = GO("gameObject");
         if (o) for (int i = 0; i < o->ncol; i++) {
@@ -1662,7 +1676,7 @@ void act_enter(Fsm *f, FsmAct *a) {
         if (s && s->t == J_OBJ && jget(s, "snapshot")) game_audio_snapshot(jstr(jget(s, "mixer"), ""), jstr(jget(s, "snapshot"), ""), PF("transitionTime", 0));
         FIN(); break; }
     case A_SetParticleEmissionSpeed: case A_VibrationPlayerPlay: case A_PlayVibration:
-    case A_PlayVibrationV2: case A_SetProperty: case A_DebugLog: case A_SetTrailRenderer:
+    case A_PlayVibrationV2: case A_DebugLog: case A_SetTrailRenderer:
     case A_GetPreInstantiatedGameObject: case A_FadeAudio: case A_SetAudioVolume: case A_GetVelocity: case A_SetVelocity:
         FIN(); break;
     case A_ApplyMusicCue: { JVal *mc = praw(a, "musicCue"); const char *g = mc && mc->t == J_OBJ ? jstr(jget(mc, "asset"), NULL) : NULL;

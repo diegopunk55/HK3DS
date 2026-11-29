@@ -128,7 +128,10 @@ class Exporter:
                 if fid in snaps: return {'snapshot': snaps[fid], 'mixer': mixer}
             return {'asset': g}
         if fid in ctx['goidx']: return {'o': ctx['goidx'][fid]}
-        if fid in ctx['compidx']: return {'o': ctx['compidx'][fid][0], 'c': ctx['compidx'][fid][1]}
+        if fid in ctx['compidx']:
+            r = {'o': ctx['compidx'][fid][0], 'c': ctx['compidx'][fid][1]}
+            if fid in ctx.get('colidx', {}): r['col'] = ctx['colidx'][fid]      # which of the object's colliders (SetProperty enabled)
+            return r
         return {'ext': fid}
 
     def mixer(self, g):
@@ -173,12 +176,13 @@ class Exporter:
             order.append((g, p)); me = len(order) - 1
             for k in doc.kids(g): walk(k, me)
         for r in roots: walk(r, -1)
-        ctx = {'goidx': {g: i for i, (g, p) in enumerate(order)}, 'compidx': {}}
+        ctx = {'goidx': {g: i for i, (g, p) in enumerate(order)}, 'compidx': {}, 'colidx': {}}
         # component indices first (so references between components resolve)
         for i, (g, p) in enumerate(order):
-            ci = 0
+            ci = coli = 0
             for fid, t, v in doc.comps.get(g, []):
                 ctx['compidx'][fid] = (i, ci); ci += 1
+                if t in ('BoxCollider2D', 'CircleCollider2D', 'PolygonCollider2D', 'EdgeCollider2D'): ctx['colidx'][fid] = coli; coli += 1
         objects, fsms = [], []
         def rect_local_pos(doc, tr, lp):
             # RectTransforms (world-space TextMeshPro prompts...) are placed by anchoredPosition, not m_LocalPosition

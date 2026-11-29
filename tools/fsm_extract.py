@@ -146,8 +146,11 @@ def decode_actions(ad, P):
             return {'target': num(d.get('target')), 'fsmName': ({'var': fn['name']} if int(fn.get('useVariable', 0) or 0) and fn.get('name') else fn.get('value')),
                     'go': go, 'children': bool(num((d.get('sendToChildren') or {}).get('value') or 0)),
                     'exclude': bool(num((d.get('excludeSelf') or {}).get('value') or 0))}
-        if t == 'FsmProperty':
-            d = L('fsmPropertyParams')[p]; return {'property': d.get('PropertyName'), 'target': d.get('TargetObject')}
+        if t == 'FsmProperty':      # SetProperty: the Mawlek's arms switch their PolygonCollider2D on only for the swipe
+            d = L('fsmPropertyParams')[p]
+            par = lambda k, kind: fsmvar(d.get(k), kind) if isinstance(d.get(k), dict) else None
+            return {'property': d.get('PropertyName'), 'type': d.get('TargetTypeName'), 'target': par('TargetObject', 'FsmObject'),
+                    'b': par('BoolParameter', 'FsmBool'), 'f': par('FloatParameter', 'FsmFloat'), 'i': par('IntParameter', 'FsmInt')}
         if t == 'FunctionCall':
             d = L('functionCallParams')[p]
             pt = d.get('parameterType') or d.get('ParameterType')
