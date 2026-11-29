@@ -949,7 +949,7 @@ void act_enter(Fsm *f, FsmAct *a) {
     switch (a->type) {
     case A_UNKNOWN: FIN(); break;
     /* --- batch 3 --- */
-    case A_PreBuildTK2DSprites: case A_AnimatorPlay: case A_CreatePoolObjects: case A_BehaviourListAdd: case A_BehaviourListRemove:
+    case A_PreBuildTK2DSprites: case A_AnimatorPlay: case A_BehaviourListAdd: case A_BehaviourListRemove:
     case A_PlayParticleEmitterInState: o = GO("gameObject"); if (o) particles_obj_play(o, true); FIN(); break;
     case A_EnemyPusherIgnore: case A_ShowGodfinderIcon: case A_CameraRepositionToHero:
     case A_ListenForRsDown: case A_ListenForRsUp: case A_PreSpawnCorpse: case A_Tk2dSpriteTweenColor:
@@ -1022,6 +1022,23 @@ void act_enter(Fsm *f, FsmAct *a) {
         #undef TV
         break; }
     case A_SpawnRandomObjectsOverTimeV2: a->t0 = 0; break;
+    case A_CreatePoolObjects: {
+        // `amount` copies of a prefab parked under the pool, switched off, for SpawnFromPool to fling out later: a Geo
+        // chest fills its "Geo Pool" with Geo Small / Med / Large like this when the room loads. Left as a no-op, the
+        // pool stayed empty and the Mantis Village chest opened with nothing in it
+        int ti = tmpl_of(f, a, "gameObject"); UObj *pool = GO("pool"); FIN();
+        if (ti < 0 || !pool) break;
+        float x = uo_wx(pool), y = uo_wy(pool), px, py, pz;
+        if (!NONE("position") && pvec(f, a, "position", &px, &py, &pz)) { x += px; y += py; }
+        float vx = PF("originVariationX", 0), vy = PF("originVariationY", 0);
+        int n = PI("amount", 0); if (n > 120) n = 120;
+        for (int i = 0; i < n; i++) {
+            UObj *g = uo_spawn(ti, x + frand(-vx, vx), y + frand(-vy, vy), 0);
+            if (!g) break;
+            uo_set_parent(g, pool, false);
+            if (PB("deactivate", false)) uo_set_active(g, false);
+        }
+        break; }
     case A_SpawnFromPool: {
         UObj *pool = GO("pool"); FIN(); if (!pool) break;
         int n = irand(PI("spawnMin", 1), PI("spawnMax", 1) + 1);
