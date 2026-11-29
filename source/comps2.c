@@ -69,8 +69,8 @@ static void snd(UObj *o, UComp *c, const char *k) {
     uo_play_at(o, cl, vol, frand2(pmin, pmax));
 }
 static void snd_name(UObj *o, const char *clip, float vol) { uo_play_at(o, clip, vol, frand2(0.9f, 1.1f)); }
-// RandomAudioClipTable assets ({"asset": guid}). The export has the tables (MonoBehaviour/*.asset) but not their GUIDs,
-// so each is matched by the objects that use it: weights and pitch ranges as in the asset
+// RandomAudioClipTable assets ({"asset": guid}). build_objs.py writes each one out ({"table": [{audio, w}], pmin, pmax});
+// data converted before that has only the guid, and the exports without .meta files gave these guids to a dozen of them
 typedef struct { const char *guid; const char *clip[4]; float w[4]; float pmin, pmax; } ClipTable;
 static const ClipTable clipTables[] = {
     { "5e746eae", { "breakable_wall_hit_1" }, { 1 }, 0.9f, 1.1f },              // breakable_hit: rock walls, eggs, fossils, poles
@@ -88,6 +88,15 @@ static const ClipTable clipTables[] = {
     { "671b1751", { "enemy_damage_over_time" }, { 1 }, 0.85f, 1.15f },          // spore / dung damage ticks
 };
 const char *clip_table_pick(JVal *v, float *pitch) {
+    JVal *tb = v && v->t == J_OBJ ? jget(v, "table") : NULL;
+    if (tb && tb->t == J_ARR && tb->n > 0) {      // build_objs.py writes the table out (any export): clips and weights
+        float tot = 0; for (JVal *e = tb->child; e; e = e->next) tot += (float)jnum(jget(e, "w"), 1);
+        float r = frand2(0, tot), acc = 0; JVal *pick = tb->child;
+        for (JVal *e = tb->child; e; e = e->next) { pick = e; acc += (float)jnum(jget(e, "w"), 1); if (r < acc) break; }
+        float lo = (float)jnum(jget(v, "pmin"), 1), hi = (float)jnum(jget(v, "pmax"), 1);
+        if (pitch) *pitch = lo == hi ? hi : frand2(lo, hi);
+        return jstr(jget(pick, "audio"), NULL);
+    }
     JVal *a = v && v->t == J_OBJ ? jget(v, "asset") : NULL;
     if (!a || a->t != J_STR) return NULL;
     for (size_t i = 0; i < sizeof clipTables / sizeof clipTables[0]; i++) {

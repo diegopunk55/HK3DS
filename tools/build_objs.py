@@ -112,6 +112,8 @@ class Exporter:
         # mixer's guid and the snapshot's file id, which mean nothing outside this export, so the snapshot goes in by name
         self.mixermap = {**metamap('AudioMixer'), **metamap('AudioMixerController')}
         self.mixers = {}        # mixer guid -> (mixer name, {file id: snapshot name})
+        self.mbmap = metamap('MonoBehaviour')
+        self.tables = {}        # RandomAudioClipTable guid -> its clips, weights and pitch range (or None)
 
     def ref(self, v, ctx):
         """Convert a {fileID,guid} reference."""
@@ -126,6 +128,8 @@ class Exporter:
             if g in self.mixermap:
                 mixer, snaps = self.mixer(g)
                 if fid in snaps: return {'snapshot': snaps[fid], 'mixer': mixer}
+            t = self.clip_table(g)
+            if t: return {'asset': g, **t}
             return {'asset': g}
         if fid in ctx['goidx']: return {'o': ctx['goidx'][fid]}
         if fid in ctx['compidx']:
@@ -133,6 +137,27 @@ class Exporter:
             if fid in ctx.get('colidx', {}): r['col'] = ctx['colidx'][fid]      # which of the object's colliders (SetProperty enabled)
             return r
         return {'ext': fid}
+
+    def clip_table(self, g):
+        """A RandomAudioClipTable asset (the sounds of breaking walls, shaken mushrooms, corpse splats...) written out:
+        {'table': [{'audio': clip, 'w': weight}...], 'pmin', 'pmax'}. The runtime knew a dozen of them by the guids of
+        one export only, so with any other export those objects made no sound."""
+        if g not in self.tables:
+            self.tables[g] = None
+            p = self.mbmap.get(g)
+            if p and p.endswith('.asset'):
+                try: txt = open(p, errors='replace').read()
+                except OSError: txt = ''
+                if '\n  options:' in txt and 'pitchMin:' in txt:
+                    opts = re.findall(r'- Clip: \{fileID: -?\d+(?:, guid: (\w+))?[^}]*\}\s*\n\s*Weight: ([-\d.e]+)', txt)
+                    table = []
+                    for cg, w in opts:
+                        if cg and cg in self.clipmap:
+                            self.audio.add(cg)
+                            table.append({'audio': os.path.splitext(os.path.basename(self.clipmap[cg]))[0], 'w': float(w)})
+                    pm = lambda k, d: float((re.search(k + r': ([-\d.e]+)', txt) or [None, d])[1])
+                    if table: self.tables[g] = {'table': table, 'pmin': pm('pitchMin', 1), 'pmax': pm('pitchMax', 1)}
+        return self.tables[g]
 
     def mixer(self, g):
         if g not in self.mixers:
