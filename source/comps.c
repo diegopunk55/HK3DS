@@ -281,7 +281,7 @@ static void recoil_by_direction(UObj *o, int dir, float mag) {
 // Sweep: three rays from the collider's leading edge; returns the clipped distance
 static float sweep(UObj *o, int dir, float dist, float ox, float oy) {
     float x0, y0, x1, y1;
-    if (!uo_body_aabb(o, &x0, &y0, &x1, &y1)) return dist;
+    if (!uo_first_solid_aabb(o, &x0, &y0, &x1, &y1)) return dist;
     x0 += ox; x1 += ox; y0 += oy; y1 += oy;
     float dx = dir == 0 ? 1 : dir == 2 ? -1 : 0, dy = dir == 1 ? 1 : dir == 3 ? -1 : 0;
     const float skin = 0.1f; float best = dist;
@@ -392,7 +392,7 @@ static void wk_update(UObj *o, UComp *c, WK *w, float dt) {
             break;
         case WK_WALKING: {
             if (w->turnCool <= 0) {
-                float x0, y0, x1, y1; uo_body_aabb(o, &x0, &y0, &x1, &y1);
+                float x0, y0, x1, y1; uo_first_solid_aabb(o, &x0, &y0, &x1, &y1);
                 float ext = (x1 - x0) / 2;
                 if (sweep_hits(o, 1 - w->facing, ext + 0.5f, 0, 0)) { wk_begin_turning(o, c, w, -w->facing); return; }
                 UObj *los = fobj(o, c, "lineOfSightDetector"), *ar = fobj(o, c, "alertRange");

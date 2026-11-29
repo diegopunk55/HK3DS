@@ -419,7 +419,23 @@ void uo_polytest(void) {      // HK_POLYTEST=name: a box at the object's polygon
             fprintf(stderr, " sx %.2f sy %.2f rz %.1f\n", o->wsx, o->wsy, o->wrz); } }
 }
 #endif
+// A Rigidbody2D's body is every solid collider on it together (Box2D rests it on whichever reaches lowest). Taking
+// only the first sank the Durandoos (Acid Walker) of Greenpath's acid lakes into the acid: their small head box comes
+// first and the tall body box under it is what holds them up, so they swam 3 units too deep to bounce across on
 bool uo_body_aabb(UObj *o, float *x0, float *y0, float *x1, float *y1) {
+    bool any = false;
+    for (int i = 0; i < o->ncol; i++) {
+        float a, b, c, d;
+        if (o->col[i].trig || !o->col[i].en || !uo_col_aabb(o, &o->col[i], &a, &b, &c, &d)) continue;
+        if (!any) { *x0 = a; *y0 = b; *x1 = c; *y1 = d; any = true; }
+        else { *x0 = fminf(*x0, a); *y0 = fminf(*y0, b); *x1 = fmaxf(*x1, c); *y1 = fmaxf(*y1, d); }
+    }
+    if (any) return true;
+    for (int i = 0; i < o->ncol; i++) if (o->col[i].en) return uo_col_aabb(o, &o->col[i], x0, y0, x1, y1);
+    return false;
+}
+// The first solid collider alone: what scripts get from GetComponent<Collider2D>() (Walker's bodyCollider)
+bool uo_first_solid_aabb(UObj *o, float *x0, float *y0, float *x1, float *y1) {
     for (int i = 0; i < o->ncol; i++) if (!o->col[i].trig && o->col[i].en) return uo_col_aabb(o, &o->col[i], x0, y0, x1, y1);
     for (int i = 0; i < o->ncol; i++) if (o->col[i].en) return uo_col_aabb(o, &o->col[i], x0, y0, x1, y1);
     return false;
