@@ -6,6 +6,8 @@ files in place:
   tkpoly {"<lib8>:<clip>": per frame [x0, y0, x1, y1] (bounds of the frame's mesh outline), 1 (none) or 0} for objects
          with a polygon collider: tk2d swaps the PolygonCollider2D's path each frame (the Husk Guard's club swipe ends
          low in front of him; the outline saved in the scene is the high first frame).
+  tksid  {"<lib8>:<clip>": [collection sprite id per frame]} for Tk2dSpriteGetId (Myla's pickaxe sound plays on sprite
+         20), in rooms whose scripts use it. merge_obj_update.py wrote it once, but nothing in the build did.
 Usage: tk_colliders.py <romfs>/rooms/*.obj"""
 import sys, json
 sys.path.insert(0, __import__('os').path.dirname(__file__))
@@ -14,15 +16,17 @@ import tk2d
 from hkcommon import metamap
 
 def tables(tree):
-    gm = metamap('GameObject'); boxes, polys = {}, {}
-    blibs, plibs = set(), set()
+    gm = metamap('GameObject'); boxes, polys, sids = {}, {}, {}
+    blibs, plibs, alibs = set(), set(), set()
+    want_sid = 'Tk2dSpriteGetId' in json.dumps(tree.get('fsms') or {}) + json.dumps(tree.get('prefabs') or {})
     for tr in [tree] + [v for v in (tree.get('prefabs') or {}).values() if v]:
         for o in tr['objects']:
             ks = {c.get('k'): c for c in o['c']}
             if 'anim' in ks and ks['anim'].get('lib'):
+                alibs.add(ks['anim']['lib'])
                 if any(c.get('k') == 'col' and c.get('t') == 'box' for c in o['c']): blibs.add(ks['anim']['lib'])
                 if any(c.get('k') == 'col' and c.get('t') == 'poly' for c in o['c']): plibs.add(ks['anim']['lib'])
-    for g in blibs | plibs:
+    for g in blibs | plibs | (alibs if want_sid else set()):
         lp = None
         for full in (tree.get('libs') or {}):
             if full.startswith(g[:8]): lp = gm.get(full)
@@ -49,16 +53,17 @@ def tables(tree):
                 else: prow.append(0)
             if anyb and g in blibs and any(isinstance(x, list) for x in brow): boxes[f'{g[:8]}:{cname}'] = brow
             if anyp and g in plibs and any(isinstance(x, list) for x in prow): polys[f'{g[:8]}:{cname}'] = prow
-    return boxes, polys
+            if want_sid: sids[f'{g[:8]}:{cname}'] = [sid for _, sid, _ in c['frames']]
+    return boxes, polys, sids
 
 if __name__ == '__main__':
     for p in sys.argv[1:]:
         try: t = load_obj(p)
         except Exception as e: print(p, 'unreadable', e); continue
-        b, q = tables(t)
-        ob, oq = t.get('tkbox'), t.get('tkpoly')
-        for k, v in (('tkbox', b), ('tkpoly', q)):
+        b, q, ids = tables(t)
+        old = (t.get('tkbox'), t.get('tkpoly'), t.get('tksid'))
+        for k, v in (('tkbox', b), ('tkpoly', q), ('tksid', ids)):
             if v: t[k] = v
             else: t.pop(k, None)
-        if (ob or None) != (b or None) or (oq or None) != (q or None):
-            save_obj(p, t); print(p.split('/')[-1], 'boxes', len(b), 'polys', len(q), flush=True)
+        if tuple(o or None for o in old) != (b or None, q or None, ids or None):
+            save_obj(p, t); print(p.split('/')[-1], 'boxes', len(b), 'polys', len(q), 'sprite ids', len(ids), flush=True)
