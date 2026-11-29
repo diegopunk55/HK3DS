@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """PlayMaker FSM templates: PlayMakerFSM components with fsmTemplate run the template asset's states and actions with
-their own variable values. The template assets (MonoBehaviour/*.asset) have no .meta, so their guids are matched here
-from how the scenes use them: the component's variable names must equal the template's, then the name decides.
+their own variable values. AssetRipper 2 gives the template assets (MonoBehaviour/*.asset) a .meta, so a guid is looked
+up there first. Older exports had none: then the guid is matched from how the scenes use it (the component's variable
+names must equal the template's, then the name decides), which can't tell apart templates with the same variables
+(deactivate_if_playerdatabool / deactivate_ifnot_playerdatabool / destroy_if_playerdatabool, the colour faders...).
    python fsm_templates.py   -> $HKDATA/lookups/fsm_templates.json {guid: asset path in the export's ex/}
 (make_lookups.py runs it; the guids are this export's own, issue #6)"""
 import sys, os, re, json, glob, subprocess, collections
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fsm_extract as F
-from hkcommon import EX, LOOKUPS
+from hkcommon import EX, LOOKUPS, metamap
 
 KINDS = ('floatVariables', 'intVariables', 'boolVariables', 'stringVariables', 'vector2Variables', 'vector3Variables',
          'colorVariables', 'rectVariables', 'quaternionVariables', 'gameObjectVariables', 'objectVariables', 'materialVariables',
@@ -26,8 +28,17 @@ def main():
     bysig = collections.defaultdict(list)
     for p, (n, s) in assets.items(): bysig[s].append(p)
     uses = collections.defaultdict(collections.Counter)    # guid -> Counter((component fsm name, sig))
-    files = subprocess.run(['grep', '-rl', 'fsmTemplate: {fileID: 11400000', '--include=*.unity', '--include=*.prefab', EX], capture_output=True, text=True).stdout.split('\n')
-    for f in files:
+    byguid = metamap('MonoBehaviour')
+    # every template guid the scenes and prefabs use, and the files that use one without a .meta
+    hits = subprocess.run(['grep', '-roE', 'fsmTemplate: \\{fileID: 11400000, guid: [0-9a-f]{32}', '--include=*.unity', '--include=*.prefab', EX],
+                          capture_output=True, text=True).stdout.split('\n')
+    files = set()
+    for h in hits:
+        if not h: continue
+        f, _, rest = h.rpartition(':fsmTemplate'); g = rest[-32:]
+        if byguid.get(g) in assets: uses[g][('', ())] += 1
+        else: files.add(f)
+    for f in sorted(files):
         if not f: continue
         try: objs = F.load_objs(f)
         except Exception: continue
@@ -39,6 +50,8 @@ def main():
         if len(uses) >= 217 and sum(sum(c.values()) for c in uses.values()) > 3000: pass
     out = {}
     for g, cnt in uses.items():
+        p = byguid.get(g)
+        if p in assets: out[g] = os.path.relpath(p, EX); continue      # the template's own .meta
         (name, s), _ = cnt.most_common(1)[0]
         cands = bysig.get(s, [])
         pick = None
