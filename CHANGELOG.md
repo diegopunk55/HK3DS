@@ -35,6 +35,33 @@ Everything in those rooms runs the game's own scripts (PlayMaker state machines 
 - **Music**: each room's music and ambience follow the game's music cues and music regions.
 - Glow and light sprites are drawn with additive blending, like in the game.
 
+## Fixes in v1.1.1
+Gameplay:
+- **Brooding Mawlek (the "incubator" in the Forgotten Crossroads) could not be hit without getting hurt** (issue #5).
+  His arms' state machine switches their hitbox on only for the swipe (`SetProperty`, `enabled`), which did nothing:
+  the swipe-sized hitbox stayed on around the small idle arms. Nail hits on his head now also reach his body, as in the
+  game (`HitTaker` looks at the target and two parents).
+- **Vengeful Spirit hits the Elder Baldurs** while they're curled up (issue #8): spells go through their shell.
+- **Geo chests have Geo in them again** (the Mantis Village chest and others: `CreatePoolObjects`).
+- **Durandoos float again**: a physics body is all its solid colliders together, not only the first.
+- **The Mantis Claw and Monarch Wings are saved**; saves that lost them get them back on loading.
+- **Boss music stops when the boss dies** (`TransitionToAudioSnapshot`).
+- **Old 3DS / 2DS: Super Dash on L** (no ZL/ZR on those consoles), issue #7.
+- Breaking walls, shaking mushrooms and corpse splats make their sounds with any export, and Myla's pickaxe rings
+  again.
+- Rooms with big art files unpack them in place, sprite pages that don't fit in graphics memory are kept at half or a
+  quarter size instead of going missing (Old 3DS), and the log says why when a room has no art.
+
+Building (issues #6, #9):
+- **Build from any export**: the tables keyed by asset ids are made from your own export (`lookups` step), scenes in
+  deeper folders are found (Godhome's boss scenes), every FSM template is found (217 of 217, by its `.meta`), and the
+  Knight, Buzzer, Geo and Shade prefabs are found by content rather than by AssetRipper's `_N` numbering.
+- **The Knight was a grey box** when built from AssetRipper 2 exports: his sprites now come from the atlas his sprite
+  collection links to.
+- The title menu's and other sounds played by the code are converted in `gamedata`, whatever rooms are built.
+- `tools/build.sh` is executable again outside Windows drives; the README spells out the devkitPro and ffmpeg
+  installs for Linux / WSL (`apt update`, the apt ffmpeg rather than the snap).
+
 ## New in v1.1: the game data on the SD card, small installs
 - **Two parts.** The CIA and the `.3dsx` hold only the code (under 1 MB). The game data is one RomFS image on the SD
   card, `SD:/3ds/hk3ds/hk3ds_std.romfs` (`hk3ds_hd.romfs` for HD), made by `make data` (`mkromfs3ds romfs/`). At
