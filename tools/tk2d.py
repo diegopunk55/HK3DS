@@ -38,8 +38,15 @@ def load_library(prefab):
             return clips
     return None
 
+def knight_atlas(coll):
+    """The Knight's atlas: the one his collection links to when the export has it (AssetRipper 2's .meta files: a
+    4096x4096 atlas0_<n> whose number changes between exports), else the texture dump's atlas0_325, which older exports
+    didn't link. Taking atlas0_325 from an export that does link it cut his frames out of some other atlas."""
+    g = coll['textures'][0] if coll['textures'] else None
+    return metamap('Texture2D').get(g) or KNIGHT_ATLAS
+
 def collection_texture(coll, idx=0):
-    if coll['name'] == 'Knight': return KNIGHT_ATLAS
+    if coll['name'] == 'Knight': return knight_atlas(coll)
     g = coll['textures'][idx] if idx < len(coll['textures']) else None
     return texture_path(g) if g else None
 
@@ -101,7 +108,7 @@ _tex_override = {('Dialogue Cln', 0): f'{ROOT}/hs/Texture2D/atlas0_317.png',   #
                  ('Debris', 0): f'{ROOT}/hs/Texture2D/atlas0_160.png',                # 0.254 (breakable poles)
                  ('UI Journal Cln', 0): f'{ROOT}/hs/Texture2D/atlas0_322.png'}        # 0.289 (the journal's quill)
 def collection_texture(coll, idx=0):
-    if coll['name'] == 'Knight': return KNIGHT_ATLAS
+    if coll['name'] == 'Knight': return knight_atlas(coll)
     g = coll['textures'][idx] if idx < len(coll['textures']) else None
     p = texture_path(g) if g else None
     if p: return p

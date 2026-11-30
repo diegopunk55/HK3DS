@@ -4,8 +4,8 @@ import yaml
 Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 ROOT = os.environ.get('HKDATA', 'hkdata')
 EX = f'{ROOT}/ex'
-# the Knight's tk2d atlas, which the export doesn't link to his sprite collection: the texture dump's atlas0_325
-# (pixel for pixel the same as the atlas this was first built from)
+# the Knight's tk2d atlas for exports that don't link it to his sprite collection: the texture dump's atlas0_325 (pixel
+# for pixel the same as the atlas this was first built from). Exports with .meta files link it (tk2d.knight_atlas).
 KNIGHT_ATLAS = os.environ.get('KNIGHT_ATLAS', f'{ROOT}/hs/Texture2D/atlas0_325.png')
 
 # Tables keyed by asset guids fit only the export they were made from: AssetRipper gives assets new random guids on
