@@ -1,234 +1,304 @@
 #!/usr/bin/env python3
-"""The window of the HK3DS CIA Builder (the work is in cia_builder.py).
+"""The window of the HK3DS CIA Builder: your Hollow Knight PC install in, standalone 3DS CIAs out.
 
-Windows: double-click "CIA Builder.bat" (Python 3 from python.org includes the window toolkit). Linux:
-python3 cia_builder_gui.py, with Tk installed (CachyOS/Arch: pacman -S tk; Debian/Ubuntu: apt install python3-tk).
+The work is in convert.py (export and conversion) and cia_builder.py (the CIA). Linux:
+python3 tools/cia_builder/cia_builder_gui.py, with Tk installed (CachyOS/Arch: pacman -S tk; Debian/Ubuntu:
+apt install python3-tk). On Windows the conversion needs WSL: start the window inside it.
 """
 
 import queue
 import sys
 import threading
+import time
 import traceback
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import cia_builder as builder
+import convert
 
 TITLE = "HK3DS CIA Builder"
+STAGES = [("export", "1. Export the game (AssetRipper)"), ("convert", "2. Convert it for the 3DS (hours)"),
+          ("cia", "3. Build the CIAs")]
 
 
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(TITLE)
-        self.minsize(720, 560)
-        self.data = None
-        self.kit = None
+        self.minsize(760, 640)
+        self.game = None
         self.events = queue.Queue()
-        self.busy = False
-        self.auto_output = ""         # the output path this window suggested (replaced when the data changes)
+        self.worker = None
+        self.stop = threading.Event()
+        self.started = 0.0
 
-        self.data_path = tk.StringVar()
-        self.edition = tk.StringVar(value="std")
-        self.kit_path = tk.StringVar(value=str(builder.default_kit()))
-        self.output = tk.StringVar()
+        self.game_path = tk.StringVar()
+        self.want = {"std": tk.BooleanVar(value=True), "hd": tk.BooleanVar(value=True)}
+        self.out = tk.StringVar(value=str(convert.REPO))
+        self.hkdata = tk.StringVar(value=str(convert.default_hkdata()))
+        self.jobs = tk.IntVar(value=convert.default_jobs())
+        self.kit = tk.StringVar(value=str(builder.default_kit()))
+        self.again = tk.BooleanVar(value=False)
 
-        pad = {"padx": 8, "pady": 4}
+        pad = {"padx": 8, "pady": 3}
         frame = ttk.Frame(self, padding=10)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(1, weight=1)
+        row = 0
 
-        ttk.Label(frame, text="Game data:").grid(row=0, column=0, sticky="w", **pad)
-        entry = ttk.Entry(frame, textvariable=self.data_path)
-        entry.grid(row=0, column=1, sticky="ew", **pad)
-        entry.bind("<Return>", lambda event: self.check_data(force=True))
-        entry.bind("<FocusOut>", lambda event: self.check_data() if self.data_path.get() else None)
+        ttk.Label(frame, text="Hollow Knight (PC):").grid(row=row, column=0, sticky="w", **pad)
+        entry = ttk.Entry(frame, textvariable=self.game_path)
+        entry.grid(row=row, column=1, sticky="ew", **pad)
+        entry.bind("<Return>", lambda event: self.check_game())
+        entry.bind("<FocusOut>", lambda event: self.check_game() if self.game_path.get() else None)
+        ttk.Button(frame, text="Browse...", command=self.pick_game).grid(row=row, column=2, sticky="e", **pad)
+        row += 1
+        self.game_status = ttk.Label(frame, justify="left", font="TkFixedFont",
+                                     text="Pick the game's folder (the one with hollow_knight_Data in it).")
+        self.game_status.grid(row=row, column=0, columnspan=3, sticky="w", **pad)
+        row += 1
+
+        targets = ttk.LabelFrame(frame, text="CIAs to build (both come from the same conversion)", padding=6)
+        targets.grid(row=row, column=0, columnspan=3, sticky="ew", **pad)
+        ttk.Checkbutton(targets, variable=self.want["std"], command=self.update_state,
+                        text="Standard: every 3DS and 2DS (400x240)").pack(anchor="w")
+        ttk.Checkbutton(targets, variable=self.want["hd"], command=self.update_state,
+                        text="HD: New 3DS, New 3DS XL, New 2DS XL (800x240 wide mode, twice the detail)").pack(anchor="w")
+        row += 1
+
+        ttk.Label(frame, text="Save the CIAs in:").grid(row=row, column=0, sticky="w", **pad)
+        ttk.Entry(frame, textvariable=self.out).grid(row=row, column=1, sticky="ew", **pad)
+        ttk.Button(frame, text="Browse...", command=lambda: self.pick_folder(self.out, "Where the CIAs go")
+                   ).grid(row=row, column=2, sticky="e", **pad)
+        row += 1
+
+        options = ttk.LabelFrame(frame, text="Options", padding=6)
+        options.grid(row=row, column=0, columnspan=3, sticky="ew", **pad)
+        options.columnconfigure(1, weight=1)
+        ttk.Label(options, text="Export folder:").grid(row=0, column=0, sticky="w", padx=4, pady=2)
+        hkdata_entry = ttk.Entry(options, textvariable=self.hkdata)
+        hkdata_entry.grid(row=0, column=1, sticky="ew", padx=4, pady=2)
+        hkdata_entry.bind("<FocusOut>", lambda event: self.update_state())
+        ttk.Button(options, text="Browse...", command=lambda: self.pick_folder(self.hkdata, "The export folder (hkdata)")
+                   ).grid(row=0, column=2, padx=4, pady=2)
+        ttk.Label(options, text="Code (kit):").grid(row=1, column=0, sticky="w", padx=4, pady=2)
+        kit_entry = ttk.Entry(options, textvariable=self.kit)
+        kit_entry.grid(row=1, column=1, sticky="ew", padx=4, pady=2)
+        kit_entry.bind("<FocusOut>", lambda event: self.update_state())
+        ttk.Button(options, text="Browse...", command=lambda: self.pick_folder(self.kit, "The kit, or the repository")
+                   ).grid(row=1, column=2, padx=4, pady=2)
+        small = ttk.Frame(options)
+        small.grid(row=2, column=0, columnspan=3, sticky="w", padx=4, pady=2)
+        ttk.Label(small, text="Rooms converted at once:").pack(side="left")
+        ttk.Spinbox(small, from_=1, to=32, width=4, textvariable=self.jobs).pack(side="left", padx=(4, 4))
+        ttk.Label(small, text="(1-2 GB of memory each)").pack(side="left", padx=(0, 16))
+        ttk.Checkbutton(small, variable=self.again, command=self.update_state,
+                        text="Export the game again").pack(side="left")
+        row += 1
+
+        self.ready_status = ttk.Label(frame, justify="left", font="TkFixedFont", text="")
+        self.ready_status.grid(row=row, column=0, columnspan=3, sticky="w", **pad)
+        row += 1
+
         buttons = ttk.Frame(frame)
-        buttons.grid(row=0, column=2, sticky="e", **pad)
-        ttk.Button(buttons, text="Data file...", command=self.pick_data_file).pack(side="left")
-        ttk.Button(buttons, text="Folder...", command=self.pick_data_folder).pack(side="left", padx=(4, 0))
+        buttons.grid(row=row, column=0, columnspan=3, **pad)
+        self.start_button = ttk.Button(buttons, text="Start", command=self.start)
+        self.start_button.pack(side="left", padx=4)
+        self.stop_button = ttk.Button(buttons, text="Stop", command=self.request_stop, state="disabled")
+        self.stop_button.pack(side="left", padx=4)
+        row += 1
 
-        self.data_status = ttk.Label(frame, justify="left", font="TkFixedFont",
-                                     text="Pick hk3ds_std.romfs / hk3ds_hd.romfs (made by tools/build.sh), "
-                                          "or the romfs/ folder it came from.")
-        self.data_status.grid(row=1, column=0, columnspan=3, sticky="w", **pad)
-
-        editions = ttk.LabelFrame(frame, text="Version", padding=6)
-        editions.grid(row=2, column=0, columnspan=3, sticky="ew", **pad)
-        for key, edition in builder.EDITIONS.items():
-            ttk.Radiobutton(editions, text=edition.name, value=key, variable=self.edition,
-                            command=self.edition_changed).pack(anchor="w")
-
-        ttk.Label(frame, text="Code (kit):").grid(row=3, column=0, sticky="w", **pad)
-        kit_entry = ttk.Entry(frame, textvariable=self.kit_path)
-        kit_entry.grid(row=3, column=1, sticky="ew", **pad)
-        kit_entry.bind("<Return>", lambda event: self.check_kit())
-        kit_entry.bind("<FocusOut>", lambda event: self.check_kit())
-        ttk.Button(frame, text="Browse...", command=self.pick_kit).grid(row=3, column=2, sticky="e", **pad)
-        self.kit_status = ttk.Label(frame, justify="left", text="", font="TkFixedFont")
-        self.kit_status.grid(row=4, column=0, columnspan=3, sticky="w", **pad)
-
-        ttk.Label(frame, text="CIA file:").grid(row=5, column=0, sticky="w", **pad)
-        ttk.Entry(frame, textvariable=self.output).grid(row=5, column=1, sticky="ew", **pad)
-        ttk.Button(frame, text="Browse...", command=self.pick_output).grid(row=5, column=2, sticky="e", **pad)
-
-        self.build_button = ttk.Button(frame, text="Build the CIA", command=self.build, state="disabled")
-        self.build_button.grid(row=6, column=0, columnspan=3, **pad)
+        stages = ttk.Frame(frame)
+        stages.grid(row=row, column=0, columnspan=3, sticky="ew", **pad)
+        self.stage_labels = {}
+        for key, text in STAGES:
+            label = ttk.Label(stages, text="   " + text)
+            label.pack(anchor="w")
+            self.stage_labels[key] = (label, text)
+        row += 1
         self.bar = ttk.Progressbar(frame, mode="determinate", maximum=1.0)
-        self.bar.grid(row=7, column=0, columnspan=3, sticky="ew", **pad)
+        self.bar.grid(row=row, column=0, columnspan=3, sticky="ew", **pad)
+        row += 1
         self.progress_label = ttk.Label(frame, text="")
-        self.progress_label.grid(row=8, column=0, columnspan=3, sticky="w", **pad)
-        self.log = tk.Text(frame, height=9, wrap="word", state="disabled")
-        self.log.grid(row=9, column=0, columnspan=3, sticky="nsew", **pad)
-        frame.rowconfigure(9, weight=1)
+        self.progress_label.grid(row=row, column=0, columnspan=3, sticky="w", **pad)
+        row += 1
+        self.log = tk.Text(frame, height=10, wrap="word", state="disabled")
+        self.log.grid(row=row, column=0, columnspan=3, sticky="nsew", **pad)
+        frame.rowconfigure(row, weight=1)
 
-        self.output.trace_add("write", lambda *args: self.update_button())
-        self.check_kit()
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.update_state()
         self.after(100, self.poll)
 
     # ---- choices ----
 
-    def pick_data_file(self):
-        path = filedialog.askopenfilename(title="The game data file (tools/build.sh made it)",
-                                          filetypes=[("HK3DS game data", "*.romfs"), ("All files", "*")])
+    def pick_game(self):
+        path = filedialog.askdirectory(title="The Hollow Knight folder (with hollow_knight_Data in it)")
         if path:
-            self.data_path.set(path)
-            self.check_data(force=True)
+            self.game_path.set(path)
+            self.check_game()
 
-    def pick_data_folder(self):
-        path = filedialog.askdirectory(title="The converted romfs/ (or romfs_hd/) folder")
+    def pick_folder(self, variable, title):
+        path = filedialog.askdirectory(title=title, initialdir=variable.get() or None)
         if path:
-            self.data_path.set(path)
-            self.check_data(force=True)
+            variable.set(path)
+            self.update_state()
 
-    def pick_kit(self):
-        path = filedialog.askdirectory(title="The kit folder, or the HK3DS repository with your build")
-        if path:
-            self.kit_path.set(path)
-            self.check_kit()
-
-    def pick_output(self):
-        current = Path(self.output.get()) if self.output.get() else None
-        path = filedialog.asksaveasfilename(
-            title="Save the CIA as", defaultextension=".cia", filetypes=[("CIA", "*.cia")],
-            initialdir=str(current.parent) if current else None,
-            initialfile=current.name if current else builder.EDITIONS[self.edition.get()].cia)
-        if path:
-            self.output.set(path)
-            self.auto_output = ""
-
-    def edition_changed(self):
-        self.suggest_output()
-        self.check_kit()
-
-    def suggest_output(self):
-        """Next to the data, named after the version, unless the user picked a file."""
-        if self.output.get() and self.output.get() != self.auto_output:
-            return
-        folder = self.data.path.parent if self.data else Path.home()
-        self.auto_output = str(folder / builder.EDITIONS[self.edition.get()].cia)
-        self.output.set(self.auto_output)
-
-    # ---- checks ----
-
-    def check_data(self, force=False):
-        if self.busy or not self.data_path.get().strip():
-            return
-        path = Path(self.data_path.get().strip())
-        if not force and self.data and self.data.path == path.expanduser().resolve():
+    def check_game(self):
+        if self.worker:
             return
         try:
-            self.data = builder.inspect_data(path)
-        except OSError as error:
-            self.data = None
-            self.data_status.config(text=f"Cannot read it: {error}")
-        else:
-            self.data_status.config(text=builder.describe_data(self.data))
-            if self.data.edition and self.data.edition != self.edition.get():
-                self.edition.set(self.data.edition)
-            self.suggest_output()
-        self.check_kit()
+            self.game = convert.find_game(Path(self.game_path.get().strip()))
+            text = convert.describe_game(self.game)
+        except (OSError, ValueError) as error:
+            self.game, text = None, f"Not usable: {error}"
+        self.game_status.config(text=text)
+        self.update_state()
 
-    def check_kit(self):
-        if self.busy:
+    def editions(self):
+        return [e for e in ("std", "hd") if self.want[e].get()]
+
+    def plan(self):
+        return convert.Plan(game=Path(self.game_path.get().strip()), editions=self.editions(),
+                            out=Path(self.out.get().strip()), hkdata=Path(self.hkdata.get().strip()),
+                            jobs=max(1, int(self.jobs.get() or 1)), kit=Path(self.kit.get().strip()),
+                            export_again=self.again.get())
+
+    def problems(self):
+        """(what stops Start, notes)"""
+        problems, notes = list(convert.missing_requirements()), []
+        editions = self.editions()
+        if not editions:
+            problems.append("tick at least one CIA")
+        for edition in editions:
+            kit = builder.find_kit(Path(self.kit.get().strip() or "."), edition)
+            name = builder.EDITIONS[edition].name.split(" (")[0]
+            problems += [f"{name} code: {p}" for p in kit.problems]
+            if kit.ok and edition == editions[0]:
+                where = "the kit" if kit.layout == "kit" else "your build"
+                notes.append(f"Code:       {where}, v{kit.elf_version or '?'}"
+                             + (f" (commit {kit.commit})" if kit.commit else ""))
+        if self.game is None:
+            problems.append("pick the Hollow Knight folder")
+        hkdata = Path(self.hkdata.get().strip()).expanduser()
+        if convert.export_complete(hkdata) and not self.again.get():
+            notes.append(f"Export:     already in {hkdata}: kept, AssetRipper is skipped")
+        elif self.game:
+            notes.append(f"Export:     into {hkdata} (about {builder.mb(self.game.size * 3)} free needed, "
+                         f"then about 15 GB for the conversion)")
+        return problems, notes
+
+    def update_state(self):
+        if self.worker:
             return
-        try:
-            self.kit = builder.find_kit(Path(self.kit_path.get().strip() or "."), self.edition.get())
-            text = builder.describe_kit(self.kit)
-        except OSError as error:
-            self.kit, text = None, f"Cannot read the kit: {error}"
-        if self.data and self.data.ok and self.kit:
-            errors, warnings = builder.compare(self.data, self.kit)
-            text += "".join(f"\nWarning:    {w}" for w in warnings) + "".join(f"\nProblem:    {e}" for e in errors)
-        self.kit_status.config(text=text)
-        self.update_button()
-
-    def ready(self):
-        if self.busy or not (self.data and self.data.ok and self.kit and self.kit.ok and self.output.get().strip()):
-            return False
-        errors, _ = builder.compare(self.data, self.kit)
-        return not errors
-
-    def update_button(self):
-        self.build_button.config(state="normal" if self.ready() else "disabled")
+        problems, notes = self.problems()
+        lines = [f"Missing:    {p}" for p in problems] + notes
+        self.ready_status.config(text="\n".join(lines))
+        self.start_button.config(state="disabled" if problems else "normal")
 
     # ---- work ----
 
-    def build(self):
-        self.check_data(force=True)      # converted again since it was picked?
-        if not self.ready():
+    def start(self):
+        self.check_game()
+        problems, _ = self.problems()
+        if problems:
             return
-        output = Path(self.output.get().strip())
-        if output.exists() and not messagebox.askyesno(TITLE, f"{output} exists. Replace it?"):
-            return
-        self.busy = True
-        self.update_button()
-        self.write(f"--- {self.kit.edition.name.split(' (')[0]} CIA: {output}")
-        threading.Thread(target=self.work, args=(self.data, self.kit, output), daemon=True).start()
+        self.stop.clear()
+        self.started = time.time()
+        for label, text in self.stage_labels.values():
+            label.config(text="   " + text)
+        self.start_button.config(state="disabled")
+        self.stop_button.config(state="normal")
+        plan = self.plan()
+        self.write("--- Start: " + " and ".join(builder.EDITIONS[e].name.split(" (")[0] for e in plan.editions)
+                   + f" CIA, into {plan.out}")
+        self.worker = threading.Thread(target=self.work, args=(plan,), daemon=True)
+        self.worker.start()
 
-    def work(self, data, kit, output):
-        def progress(message, fraction):
-            self.events.put(("progress", message, fraction))
+    def request_stop(self):
+        if self.worker:
+            self.stop.set()
+            self.stop_button.config(state="disabled")
+            self.write("Stopping... (the next Start carries on from here)")
+
+    def close(self):
+        if self.worker and not messagebox.askyesno(TITLE, "Stop the work and close? The next Start carries on "
+                                                          "from where it stopped."):
+            return
+        self.stop.set()
+        if self.worker:
+            self.worker.join(15)
+        self.destroy()
+
+    def work(self, plan):
+        def log(line):
+            self.events.put(("log", line, None))
+
+        def progress(stage, message, fraction):
+            self.events.put(("progress", (stage, message), fraction))
         try:
-            builder.build_cia(data, kit, output, progress)
-            self.events.put(("done", None, None))
+            made = convert.run(plan, log, progress, self.stop)
+            self.events.put(("done", made, None))
+        except convert.Stopped:
+            self.events.put(("stopped", None, None))
         except Exception as error:   # shown to the user, never lost in a thread
             details = traceback.format_exc()
-            print(details, file=sys.stderr, flush=True)   # the debug .bat's console
+            print(details, file=sys.stderr, flush=True)
             self.events.put(("error", str(error), details))
+
+    def set_stage(self, current):
+        order = [key for key, _ in STAGES]
+        for key, (label, text) in self.stage_labels.items():
+            mark = "✔" if order.index(key) < order.index(current) else "▶" if key == current else " "
+            label.config(text=f" {mark} {text}")
 
     def poll(self):
         try:
             while True:
-                kind, message, fraction = self.events.get_nowait()
-                if kind == "progress":
-                    if fraction < 0:
-                        self.bar.config(mode="indeterminate")
-                        self.bar.start(15)
+                kind, payload, extra = self.events.get_nowait()
+                if kind == "log":
+                    self.write(payload)
+                elif kind == "progress":
+                    stage, message = payload
+                    self.set_stage(stage)
+                    if extra < 0:
+                        if str(self.bar["mode"]) != "indeterminate":
+                            self.bar.config(mode="indeterminate")
+                            self.bar.start(15)
                     else:
                         self.bar.stop()
-                        self.bar.config(mode="determinate", value=fraction)
-                    if message.startswith(("Unpacking", "Preparing")):
-                        self.progress_label.config(text=message)
-                    else:
-                        self.progress_label.config(text="")
-                        self.write(message)
+                        self.bar.config(mode="determinate", value=extra)
+                    elapsed = convert.format_time(time.time() - self.started)
+                    self.progress_label.config(text=f"[{elapsed}] {message}"[:150])
                 else:
-                    self.bar.stop()
-                    self.bar.config(mode="determinate", value=1.0 if kind == "done" else 0.0)
-                    self.progress_label.config(text="")
-                    self.busy = False
-                    self.update_button()
-                    if kind == "error":
-                        self.write("Error: " + message)
-                        self.write(fraction)   # the traceback, to copy from the log
-                        messagebox.showerror(TITLE, message)
-                    else:
-                        self.write("Done.")
+                    self.finish(kind, payload, extra)
         except queue.Empty:
             pass
         self.after(100, self.poll)
+
+    def finish(self, kind, payload, details):
+        self.worker = None
+        self.bar.stop()
+        self.bar.config(mode="determinate", value=1.0 if kind == "done" else 0.0)
+        self.stop_button.config(state="disabled")
+        self.progress_label.config(text="")
+        if kind == "done":
+            for label, text in self.stage_labels.values():
+                label.config(text=f" ✔ {text}")
+            names = [str(path) for path in payload]
+            self.write("Done:\n  " + "\n  ".join(names))
+            messagebox.showinfo(TITLE, "Built:\n" + "\n".join(names) + "\n\nInstall with FBI. Delete "
+                                "SD:/3ds/hk3ds/hk3ds_std.romfs and hk3ds_hd.romfs if they're there: the game "
+                                "reads those instead of the CIA's copy.")
+        elif kind == "stopped":
+            self.write("Stopped. Press Start to carry on.")
+        else:
+            self.write("Error: " + payload)
+            self.write(details)   # the traceback, to copy from the log
+            messagebox.showerror(TITLE, payload[:1500])
+        self.update_state()
 
     def write(self, line):
         self.log.config(state="normal")

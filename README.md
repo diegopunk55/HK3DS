@@ -135,16 +135,18 @@ which can't find the new data file. The old `SD:/3ds/hk3ds/patch/` folder can go
 
 If the game says its data is missing, the data file isn't in `SD:/3ds/hk3ds/` or has another name.
 
-### Or: one standalone CIA
-`tools/cia_builder/` builds a single CIA with the code and your game data inside, so nothing else goes on the SD
-card: a small window (or a command) where you pick `hk3ds_std.romfs` / `hk3ds_hd.romfs` (or the `romfs/` folder) and
-press Build. It needs no devkitPro: the **HK3DS-CIA-Builder** download from this repository's Actions has the code of
-both versions and makerom for Windows and Linux. Install the CIA with FBI and delete the data file from
-`SD:/3ds/hk3ds/` (the game prefers that file when it's there). See `tools/cia_builder/README.md`.
-
 The HD build needs the New 3DS's full 124 MB. If line 2 of `SD:/3ds/hk3ds/log.txt` says `low memory`, turn off
 Luma3DS's "New 3DS CPU" setting (hold SELECT at boot): both builds already run at 804 MHz with the L2 cache.
 `make FULL=1` (and `make FULL=1 cia`) still builds the old all-in-one `.3dsx` / CIA with the data inside.
+
+### Or: one standalone CIA, straight from the game
+`tools/cia_builder/` does the whole build in a window: pick your Hollow Knight folder, tick the Standard and/or HD
+CIA, press Start. It exports the game with AssetRipper (downloaded for you, run without its window), converts it with
+`tools/build.sh` (hours; Stop and Start carry on where it stopped) and builds CIAs with the code and the data inside,
+so nothing else goes on the SD card. The **HK3DS-CIA-Builder** download from this repository's Actions has the code
+already built, so it needs no devkitPro. Linux or WSL: `python3 tools/cia_builder/cia_builder_gui.py`. Install the
+CIA with FBI and delete the data file from `SD:/3ds/hk3ds/` (the game prefers that file when it's there). See
+`tools/cia_builder/README.md`.
 
 ## Updating
 Updates come as one zip per version, `hk3ds_update_v<version>_std.zip` or `_hd.zip`:

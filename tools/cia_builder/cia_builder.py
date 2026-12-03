@@ -12,7 +12,7 @@ and builds one CIA that holds the code and the data, like `make FULL=1 cia`, wit
 and nothing else has to go on the SD card. The game opens SD:/3ds/hk3ds/<data file> first and its own RomFS second
 (source/main.c, data_mount), so delete the data file from the SD card if you want the CIA's copy to be used.
 
-Command line (the window is cia_builder_gui.py):
+Command line (the window, cia_builder_gui.py, starts from the PC game instead: convert.py, then this):
   python3 cia_builder.py --data hk3ds_std.romfs --check
   python3 cia_builder.py --data hk3ds_std.romfs --cia hk3ds-standalone.cia
   python3 cia_builder.py --data ../../romfs_hd --edition hd --cia hk3ds_hd-standalone.cia
