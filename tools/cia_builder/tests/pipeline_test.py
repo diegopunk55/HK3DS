@@ -65,7 +65,8 @@ def main() -> int:
         tool = repo / "tools" / "cia_builder" / "convert.py"
         command = [sys.executable, str(tool), "--game", str(game), "--std", "--hd", "--out", str(out),
                    "--hkdata", str(hkdata), "--jobs", "2", "--assetripper", str(HERE / "fake_assetripper.py")]
-        env = dict(os.environ, STUB_LOG=str(base / "calls.jsonl"), STUB_TOP=str(repo), PYTHONUTF8="1")
+        (base / "calls").mkdir()
+        env = dict(os.environ, STUB_LOG=str(base / "calls"), STUB_TOP=str(repo), PYTHONUTF8="1")
 
         print("== run 1: a converter fails in the rooms step", flush=True)
         first = subprocess.run(command, env=dict(env, STUB_FAIL="build_room.py:Tutorial_01"), capture_output=True,
@@ -90,7 +91,7 @@ def main() -> int:
         for name in ("hk3ds-standalone.cia", "hk3ds_hd-standalone.cia"):
             cia = out / name
             check(cia.is_file() and cia.stat().st_size > 100000, f"{name} was built")
-        calls = [json.loads(line) for line in (base / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+        calls = [json.loads(f.read_text(encoding="utf-8")) for f in sorted((base / "calls").iterdir())]
         rooms_built = [c["argv"][-1] for c in calls if c["s"] == "build_room.py" and c["kind"] == "run"]
         check(sorted(set(rooms_built)) == sorted(ROOMS), "every room was converted")
         check(rooms_built.count("Town") == 1, "a room converted before the failure isn't converted again")

@@ -10,9 +10,16 @@ def rel(s):
         if k: s = s.replace(k.replace("\\", "/"), v)
     return s
 def record(kind):
-    with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as f:
-        f.write(json.dumps({"s": NAME, "kind": kind, "argv": [rel(a) for a in sys.argv[1:]], "cwd": rel(os.getcwd()),
-                            "xd": os.environ.get("HK_XD")}) + "\n")
+    entry = json.dumps({"s": NAME, "kind": kind, "argv": [rel(a) for a in sys.argv[1:]], "cwd": rel(os.getcwd()),
+                        "xd": os.environ.get("HK_XD")})
+    target = os.environ["STUB_LOG"]
+    if os.path.isdir(target):       # one file per call: appends from rooms converted at once can mix on Windows
+        import time
+        with open(os.path.join(target, f"{time.time_ns()}-{os.getpid()}.json"), "w", encoding="utf-8") as f:
+            f.write(entry)
+    else:
+        with open(target, "a", encoding="utf-8") as f:
+            f.write(entry + "\n")
 def touch(path, data=b"x"):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     if os.path.exists(path): os.remove(path)
