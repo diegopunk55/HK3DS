@@ -1,0 +1,143 @@
+# The HK3DS CIA Builder kit (tools/cia_builder): the game's code for both versions, built here, with the CIA's
+# settings, icons and banners and makerom for Linux and Windows. With it, a standalone CIA is made on your PC from the
+# game data you converted (hk3ds_std.romfs / hk3ds_hd.romfs), without devkitPro. No game data is used or uploaded
+# here: the code builds without it, and the smoke tests use made-up files.
+name: cia-builder
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # makerom for Windows, from the same Project_CTR commit as the Linux one.
+  makerom-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: git make mingw-w64-x86_64-gcc
+      - name: makerom
+        run: |
+          git init -q /tmp/ctr && git -C /tmp/ctr fetch -q --depth 1 https://github.com/3DSGuy/Project_CTR d52c2b0e788c2d085763d7c5dcc4b2edd9ffb7d8
+          git -C /tmp/ctr checkout -q FETCH_HEAD
+          make -C /tmp/ctr/makerom deps -j4 && make -C /tmp/ctr/makerom program -j4
+          mkdir -p dist
+          cp /tmp/ctr/makerom/bin/makerom.exe dist/
+          # the MinGW runtime DLLs it links, if any
+          for dll in $(objdump -p dist/makerom.exe | sed -n 's/.*DLL Name: //p'); do
+            [ -f "/mingw64/bin/$dll" ] && cp "/mingw64/bin/$dll" dist/ || true
+          done
+          ls dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: makerom-windows
+          path: dist/*
+          if-no-files-found: error
+
+  kit:
+    runs-on: ubuntu-24.04
+    container: devkitpro/devkitarm:latest
+    needs: makerom-windows
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python, makerom and bannertool
+        run: |
+          apt-get update -qq && apt-get install -y -qq python3 python3-pil fonts-dejavu-core zip git
+          fetch() { git init -q "$1" && git -C "$1" fetch -q --depth 1 "$2" "$3" && git -C "$1" checkout -q FETCH_HEAD; }
+          fetch /tmp/ctr https://github.com/3DSGuy/Project_CTR d52c2b0e788c2d085763d7c5dcc4b2edd9ffb7d8
+          make -C /tmp/ctr/makerom deps -j4 && make -C /tmp/ctr/makerom program -j4
+          fetch /tmp/bannertool https://github.com/diasurgical/bannertool 16d8c5a0ce02a5e06e64ab42275132fca57c04a2
+          git -C /tmp/bannertool submodule update --init --depth 1
+          make -C /tmp/bannertool -j4
+          mkdir -p /tmp/tools3ds
+          cp /tmp/ctr/makerom/bin/makerom /tmp/bannertool/output/linux-x86_64/bannertool /tmp/tools3ds/
+      - name: The code, both versions (make cia also makes the icons and banners)
+        run: |
+          export PATH=/tmp/tools3ds:$PATH
+          python3 tools/make_icons.py .
+          make -j4 && make cia
+          make -j4 HD=1 && make HD=1 cia
+      - uses: actions/download-artifact@v4
+        with:
+          name: makerom-windows
+          path: /tmp/makerom-windows
+      - name: Kit
+        run: |
+          kit=dist/HK3DS-CIA-Builder
+          mkdir -p $kit/kit/std $kit/kit/hd $kit/kit/bin/linux-x86_64 $kit/kit/bin/windows-x86_64
+          cp tools/cia_builder/*.py tools/cia_builder/*.bat tools/cia_builder/README.md LICENSE $kit/
+          cp hk3ds.elf cia/hk3ds.rsf build/icon.icn build/banner.bnr $kit/kit/std/
+          cp hk3ds_hd.elf cia/hk3ds_hd.rsf build_hd/icon.icn build_hd/banner.bnr $kit/kit/hd/
+          cp /tmp/tools3ds/makerom $kit/kit/bin/linux-x86_64/
+          cp /tmp/makerom-windows/* $kit/kit/bin/windows-x86_64/
+          echo "${GITHUB_SHA}" > $kit/kit/VERSION
+      - name: Smoke test (made-up game data, through the kit)
+        run: |
+          # makerom only from the kit, as on a PC without devkitPro
+          export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          unset DEVKITPRO
+          fake=/tmp/fake/romfs
+          mkdir -p $fake/gfx $fake/rooms $fake/text
+          head -c 200000 /dev/urandom > $fake/gfx/ui.spr
+          for i in 1 2 3; do head -c 3000000 /dev/urandom > $fake/rooms/Room_$i.lyr; done
+          sed -n 's/.*HK3DS_VERSION "\(.*\)"/\1/p' source/version.h > $fake/text/version.txt
+          /opt/devkitpro/tools/bin/mkromfs3ds $fake /tmp/fake/hk3ds_std.romfs
+          cp -r $fake /tmp/fake/romfs_hd
+          tool=dist/HK3DS-CIA-Builder/cia_builder.py
+          python3 $tool --data /tmp/fake/hk3ds_std.romfs --check
+          python3 $tool --data /tmp/fake/hk3ds_std.romfs --cia /tmp/smoke/std.cia
+          python3 $tool --data /tmp/fake/romfs_hd --cia "/tmp/smoke/with space/hd.cia"
+          test -s /tmp/smoke/std.cia && test -s "/tmp/smoke/with space/hd.cia"
+          # the HD code in the standard version's place must be refused
+          cp -r dist/HK3DS-CIA-Builder /tmp/badkit && cp hk3ds_hd.elf /tmp/badkit/kit/std/hk3ds.elf
+          if python3 /tmp/badkit/cia_builder.py --data /tmp/fake/hk3ds_std.romfs --check; then
+            echo "the HD code was accepted as the standard version's"; exit 1
+          fi
+      - name: Zip
+        run: cd dist && zip -qr HK3DS-CIA-Builder.zip HK3DS-CIA-Builder
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HK3DS-CIA-Builder
+          path: dist/HK3DS-CIA-Builder.zip
+          if-no-files-found: error
+
+  # The launcher and the kit on Windows: Python found with and without the PATH, and a CIA built with makerom.exe.
+  windows:
+    runs-on: windows-2022
+    needs: kit
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: HK3DS-CIA-Builder
+      - name: Unzip
+        shell: pwsh
+        run: Expand-Archive HK3DS-CIA-Builder.zip -DestinationPath .
+      - name: Launcher
+        shell: cmd
+        run: |
+          cd HK3DS-CIA-Builder
+          call "CIA Builder.bat" which || exit /b 1
+          call "CIA Builder.bat" check || exit /b 1
+          setlocal
+          set "PATH=%SystemRoot%\system32;%SystemRoot%;%SystemRoot%\System32\Wbem"
+          call "CIA Builder.bat" which
+          endlocal
+      - name: Smoke test (made-up game data, in a folder with spaces and accents)
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP "Diego Pérez\romfs"
+          New-Item -ItemType Directory -Force "$data\gfx", "$data\rooms", "$data\text" | Out-Null
+          $bytes = New-Object byte[] 200000; (New-Object Random 1).NextBytes($bytes)
+          [IO.File]::WriteAllBytes("$data\gfx\ui.spr", $bytes)
+          [IO.File]::WriteAllBytes("$data\rooms\Room_1.lyr", $bytes)
+          python HK3DS-CIA-Builder\cia_builder.py --data "$data" --cia "$env:RUNNER_TEMP\Diego Pérez\hk3ds-standalone.cia"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "$env:RUNNER_TEMP\Diego Pérez\hk3ds-standalone.cia")) { exit 1 }

@@ -4,6 +4,7 @@ romfs_hd/
 romfs_*/
 *.3dsx
 *.cia
+*.romfs
 *.cia.0*
 *.smdh
 *.elf
@@ -26,3 +27,7 @@ previews/
 host/hk3ds_host*
 tools/__pycache__/
 __pycache__/
+# the CIA Builder's kit download, its error log, and CI's packaging folder
+tools/cia_builder/kit/
+cia_builder_error.log
+dist/
