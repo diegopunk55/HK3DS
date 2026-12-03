@@ -42,8 +42,10 @@ Controls: **B** jump · **Y** nail (Up/Down to aim, hold for nail arts) · **A**
 
 The build converts your own copy of Hollow Knight into the port's data, then compiles the game. It's one command, but
 the first build takes a long time: it converts all 480 scenes, which takes hours (most of a day on a slow PC; `--jobs`
-below converts several rooms at once). It needs about 15 GB of free disk space. It's tested on Linux (Ubuntu 24.04);
-on Windows, use WSL.
+below converts several rooms at once). It needs about 15 GB of free disk space. It's tested on Linux (Ubuntu 24.04).
+The build is `tools/build.py` (`tools/build.sh` runs it) and runs on Windows too (`python tools\build.py`, with
+ffmpeg and the Python packages below installed for Windows); compiling the code there needs devkitPro's Windows
+installer, or use `--no-compile` and the CIA Builder below, which needs no devkitPro. WSL works as before.
 
 ### 1. Install the tools
 On Ubuntu or Debian (or Ubuntu in WSL on Windows):
@@ -142,9 +144,10 @@ Luma3DS's "New 3DS CPU" setting (hold SELECT at boot): both builds already run a
 ### Or: one standalone CIA, straight from the game
 `tools/cia_builder/` does the whole build in a window: pick your Hollow Knight folder, tick the Standard and/or HD
 CIA, press Start. It exports the game with AssetRipper (downloaded for you, run without its window), converts it with
-`tools/build.sh` (hours; Stop and Start carry on where it stopped) and builds CIAs with the code and the data inside,
+`tools/build.py` (hours; Stop and Start carry on where it stopped) and builds CIAs with the code and the data inside,
 so nothing else goes on the SD card. The **HK3DS-CIA-Builder** download from this repository's Actions has the code
-already built, so it needs no devkitPro. Linux or WSL: `python3 tools/cia_builder/cia_builder_gui.py`. Install the
+already built, so it needs no devkitPro. Windows: double-click `tools/cia_builder/CIA Builder.bat`; Linux:
+`python3 tools/cia_builder/cia_builder_gui.py`. Every run keeps a session log (the window's Console). Install the
 CIA with FBI and delete the data file from `SD:/3ds/hk3ds/` (the game prefers that file when it's there). See
 `tools/cia_builder/README.md`.
 

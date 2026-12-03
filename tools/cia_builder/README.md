@@ -15,7 +15,7 @@ What it does, in order (the window shows each step):
 1. **Export**: downloads [AssetRipper](https://github.com/AssetRipper/AssetRipper) 2.0.0 once (to
    `~/.cache/hk3ds/`, checked against its SHA-256), runs it without its window, and exports the game twice (Unity
    project, primary content), laid out as `hkdata/` the way README.md's "Export the game" does by hand.
-2. **Convert**: `tools/build.sh --no-compile` (and `--hd` when HD is ticked). This is the part that takes hours: the
+2. **Convert**: `tools/build.py --no-compile` (and `--hd` when HD is ticked). This is the part that takes hours: the
    480 rooms. **Stop** any time, or let it fail: the next **Start** carries on where it stopped, rooms already done
    stay done. The export is kept too.
 3. **CIA**: packs the converted `romfs/` (`romfs_hd/`) with the game's code into one CIA per ticked version, then
@@ -25,24 +25,33 @@ The CIAs hold your copy of Hollow Knight: they're for your console only. Don't s
 
 ## Use
 
-On Linux (on Windows: in WSL, which shows the window on Windows 11).
+On Windows or Linux (macOS should work too, untested).
 
 1. Get it, one of two ways:
    - **The download**: HK3DS-CIA-Builder from this repository's Actions (*cia-builder* → a green run → Artifacts).
      It's the repository with the game's code for both versions already built (`tools/cia_builder/kit/`) and
-     makerom, so you need no devkitPro.
+     makerom for Windows and Linux, so you need no devkitPro.
    - **The repository** with your own build: `make` and `make HD=1` (and `make cia` / `make HD=1 cia` for the
      icons and banners), makerom on your PATH or in devkitPro's `tools/bin`.
-2. Install what the conversion needs. CachyOS / Arch:
-   ```
-   sudo pacman -S tk python-numpy python-pillow python-yaml python-cryptography ffmpeg
-   ```
-   Debian / Ubuntu: `sudo apt install python3-tk python3-numpy python3-pil python3-yaml python3-cryptography ffmpeg`.
+2. Install what the conversion needs.
+   - **Windows**: [Python 3](https://www.python.org/downloads/) (tick "Add python.exe to PATH"; it includes the
+     window toolkit); ffmpeg: `winget install Gyan.FFmpeg` in a terminal (or `ffmpeg.exe` in
+     `tools/cia_builder/ffmpeg/`); and long paths, once, in PowerShell as administrator (the export's folders go past
+     Windows' old 260-character limit):
+     ```
+     New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force
+     ```
+     The Python packages: the window has an **Install the missing Python packages** button (pip).
+   - **CachyOS / Arch**: `sudo pacman -S tk python-numpy python-pillow python-yaml python-cryptography ffmpeg`
+   - **Debian / Ubuntu**: `sudo apt install python3-tk python3-numpy python3-pil python3-yaml python3-cryptography ffmpeg`
+
    The window lists anything still missing, with the command for your system.
-3. Start the window: `python3 tools/cia_builder/cia_builder_gui.py`
+3. Start the window:
+   - Windows: double-click `tools/cia_builder/CIA Builder.bat`.
+   - Linux: `python3 tools/cia_builder/cia_builder_gui.py`
 4. **Hollow Knight (PC)**: the game's folder, the one with `hollow_knight_Data` in it (Steam: Steam → Hollow
-   Knight → Manage → Browse local files). The Linux and the Windows (Proton) installs both work. It must be
-   unmodded: the window warns when the Modding API is installed.
+   Knight → Manage → Browse local files). The Windows and the Linux copies both work. It must be unmodded: the window
+   warns when the Modding API is installed.
 5. Tick the CIAs, pick where they go, press **Start**.
 
 Options: the **export folder** (default: `hkdata` next to the repository, as README.md has it), the **code** (the kit
@@ -55,12 +64,26 @@ that file instead of the CIA's copy (`source/main.c`, `data_mount`). Sound needs
 
 Without the window:
 ```
-python3 tools/cia_builder/convert.py --game "~/.local/share/Steam/steamapps/common/Hollow Knight" --std --hd --out ~/3ds
+python tools/cia_builder/convert.py --game "C:/Program Files (x86)/Steam/steamapps/common/Hollow Knight" --std --hd --out C:/3ds
+python3 tools/cia_builder/convert.py --game "~/.local/share/Steam/steamapps/common/Hollow Knight" --hd --debug
 python3 tools/cia_builder/cia_builder.py --data hk3ds_std.romfs --cia hk3ds-standalone.cia   # data converted already
 ```
-`convert.py --help` lists the options (`--hkdata`, `--jobs`, `--assetripper` for your own copy, `--export-again`).
-`cia_builder.py` alone packs data you already have, the `hk3ds_std.romfs` / `hk3ds_hd.romfs` from `make data` or the
-`romfs/` folder, into a CIA.
+`convert.py --help` lists the options (`--hkdata`, `--jobs`, `--assetripper` for your own copy, `--export-again`,
+`--install-packages`). `cia_builder.py` alone packs data you already have, the `hk3ds_std.romfs` / `hk3ds_hd.romfs`
+from `make data` or the `romfs/` folder, into a CIA.
+
+## When something fails: the console and the logs
+
+- **Every run writes a session log**, `work/logs/cia-builder-<date>.log`: the system (Windows version, Python and
+  its packages, ffmpeg, long paths, free space), the plan, and every line of output with the time: AssetRipper's,
+  the build's, and each converter's own (`tool` lines). The error message names it.
+- **Console** (a button in the window) shows that log live, in a second window. **Open logs folder** opens
+  `work/logs/`, where each step of the conversion also has its own log (`<step>.log`, and `<step>/<room>.log` with
+  more rooms at once).
+- **`CIA Builder (debug).bat`** (Windows) starts the window from a console that stays open and prints the session
+  log as it's written, and anything Python says if the window itself can't start (`--debug` on Linux, from a
+  terminal). If the window crashes while starting, the details also go to `cia_builder_error.log` next to the tool.
+- To report a problem, send the session log, and the step's log the error names.
 
 ## Space, memory and time
 
@@ -75,17 +98,19 @@ python3 tools/cia_builder/cia_builder.py --data hk3ds_std.romfs --cia hk3ds-stan
 
 A new release of the code: download the new HK3DS-CIA-Builder (or rebuild) and press Start again. Rooms already
 converted are kept, so it goes straight to the CIAs unless the release changes the converters (its notes say so:
-then convert again with `tools/build.sh --from <step>`). The window warns when the code and the data are different
+then convert again with `tools/build.py --from <step>`). The window warns when the code and the data are different
 versions.
 
 ## What's here
 
 ```
+CIA Builder.bat, CIA Builder (debug).bat   start the window on Windows (the debug one with a console)
 cia_builder_gui.py     the window
-convert.py             steps 1-2: AssetRipper, the hkdata layout, tools/build.sh, with progress and stop/resume
+convert.py             steps 1-2: AssetRipper, the hkdata layout, tools/build.py, with progress, stop/resume, logs
 cia_builder.py         step 3: the CIA from converted data (also on its own, see above)
+tests/                 pipeline_test.py: the whole way with stand-ins for the game and the converters (CI runs it)
 kit/                   in the download: std/ and hd/ (the ELF, CIA settings, icon, banner), bin/ (makerom), VERSION
 ```
-Errors show in a message box and, with the details to copy, in the window's log. If the window itself crashes while
-starting, the details go to `cia_builder_error.log` next to the tool. The export's AssetRipper log is
-`hkdata/assetripper.log`; the conversion's logs are in `work/logs/`.
+The conversion itself is `tools/build.py` (`tools/build.sh` runs it), the same on every system; on Windows the
+converters run with `tools/winshim/` (UTF-8 text with Linux line ends, paths with '/', as on Linux). AssetRipper's
+own log of the export is `hkdata/assetripper.log`.

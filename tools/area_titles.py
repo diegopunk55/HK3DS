@@ -3,10 +3,11 @@
 One line per controller: room, Area Event, Display Right, Door Trigger, Only On Revisit, Unvisited Pause, Visited Pause,
 Wait for Trigger, trigger box (x0 y0 x1 y1 or '-'). The runtime ports AreaTitleController.cs around these values.
    python area_titles.py <out file> [rooms...]"""
-import sys, os, subprocess
+import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fsm_extract as F
 import build_room as BR
+from hkcommon import grep_files
 X = BR.X
 
 def scan(path, room):
@@ -34,7 +35,7 @@ def scan(path, room):
 
 def main(outp, rooms=None):
     if not rooms:
-        r = subprocess.run(['grep', '-rlE', 'Area Title Controller', '--include=*.unity', BR.EX], capture_output=True, text=True).stdout.split('\n')
+        r = grep_files(r'Area Title Controller', ('.unity',), BR.EX)
         paths = [(os.path.basename(p)[:-6], p) for p in r if p]
     else:
         paths = [(n, BR.scene_path(n)) for n in rooms]

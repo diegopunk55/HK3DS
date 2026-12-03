@@ -6,10 +6,10 @@ names must equal the template's, then the name decides), which can't tell apart 
 (deactivate_if_playerdatabool / deactivate_ifnot_playerdatabool / destroy_if_playerdatabool, the colour faders...).
    python fsm_templates.py   -> $HKDATA/lookups/fsm_templates.json {guid: asset path in the export's ex/}
 (make_lookups.py runs it; the guids are this export's own, issue #6)"""
-import sys, os, re, json, glob, subprocess, collections
+import sys, os, re, json, glob, collections
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fsm_extract as F
-from hkcommon import EX, LOOKUPS, metamap
+from hkcommon import EX, LOOKUPS, metamap, grep_matches
 
 KINDS = ('floatVariables', 'intVariables', 'boolVariables', 'stringVariables', 'vector2Variables', 'vector3Variables',
          'colorVariables', 'rectVariables', 'quaternionVariables', 'gameObjectVariables', 'objectVariables', 'materialVariables',
@@ -30,8 +30,7 @@ def main():
     uses = collections.defaultdict(collections.Counter)    # guid -> Counter((component fsm name, sig))
     byguid = metamap('MonoBehaviour')
     # every template guid the scenes and prefabs use, and the files that use one without a .meta
-    hits = subprocess.run(['grep', '-roE', 'fsmTemplate: \\{fileID: 11400000, guid: [0-9a-f]{32}', '--include=*.unity', '--include=*.prefab', EX],
-                          capture_output=True, text=True).stdout.split('\n')
+    hits = grep_matches(r'fsmTemplate: \{fileID: 11400000, guid: [0-9a-f]{32}', ('.unity', '.prefab'))
     files = set()
     for h in hits:
         if not h: continue

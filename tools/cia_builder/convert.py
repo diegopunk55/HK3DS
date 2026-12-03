@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
-"""HK3DS: from your Hollow Knight PC install to standalone 3DS CIAs, in one go.
+"""HK3DS: from your Hollow Knight PC install to standalone 3DS CIAs, in one go (Windows, Linux).
 
   1. Export: AssetRipper (downloaded once, run headless) reads the game's <game>_Data folder and exports it twice,
      as a Unity project and as primary content. The parts the converters read are laid out in the hkdata folder
      (README.md, "Export the game"), the way you'd do it by hand.
-  2. Convert: tools/build.sh --no-compile [--hd] turns the export into the 3DS game data (romfs/, romfs_hd/). This
+  2. Convert: tools/build.py --no-compile [--hd] turns the export into the 3DS game data (romfs/, romfs_hd/). This
      is the part that takes hours; stopped or failed, the next run carries on where it stopped.
   3. CIA: cia_builder.py packs the data with the game's code into one CIA for each version you asked for.
 
 There is only one Hollow Knight for PC: the Standard and HD versions are two 3DS builds of the same conversion
 (HD = the New 3DS family's 800x240 wide mode, with art converted again at twice the detail).
 
-Command line (the window is cia_builder_gui.py):
-  python3 convert.py --game "~/.local/share/Steam/steamapps/common/Hollow Knight" --std --hd
-  python3 convert.py --game ... --hd --out ~/3ds --jobs 4
+Every run writes a session log, work/logs/cia-builder-<date>.log: the system, the tools found, the plan, and every
+line of output, AssetRipper's and the converters' included. --debug also shows it all here, live.
 
-Linux only for steps 1-2 (on Windows: inside WSL). Needs Python 3.8+ with numpy, Pillow, PyYAML and cryptography,
-ffmpeg and bash; the code comes from the kit or your build (cia_builder.py).
+Command line (the window is cia_builder_gui.py):
+  python convert.py --game "C:/Program Files (x86)/Steam/steamapps/common/Hollow Knight" --std --hd
+  python3 convert.py --game "~/.local/share/Steam/steamapps/common/Hollow Knight" --hd --out ~/3ds --jobs 4 --debug
 """
 
 import argparse
+import glob
 import hashlib
 import http.client
 import json
@@ -34,15 +35,20 @@ import sys
 import tarfile
 import threading
 import time
+import traceback
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+import zipfile
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, List, Optional
 
 import cia_builder as builder
 
 REPO = builder.TOOL_DIR.parent.parent
+WINDOWS = os.name == "nt"
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
 # AssetRipper: the version the converters were checked against (AssetRipper 2 exports, issues #6 and #9)
 ASSETRIPPER_VERSION = "2.0.0"
@@ -50,17 +56,22 @@ ASSETRIPPER_DOWNLOADS = {
     # (system, machine): (file, sha256)
     ("Linux", "x86_64"): ("AssetRipper_linux_x64.tar.xz",
                           "6f5d4352d36795b944243eb3ec790ec37dbca6d6756e52605bc8616e042d384e"),
+    ("Windows", "x86_64"): ("AssetRipper_win_x64.zip",
+                            "9a7ef0e7c5c3ea5b90b4e6d855e2d98d5f7ec8c3f9e26fccbc194c6a7b01baf7"),
 }
 ASSETRIPPER_URL = "https://github.com/AssetRipper/AssetRipper/releases/download/{version}/{file}"
-ASSETRIPPER_EXE = "AssetRipper.GUI.Free"
+ASSETRIPPER_EXE = "AssetRipper.GUI.Free.exe" if WINDOWS else "AssetRipper.GUI.Free"
+PACKAGES = {"numpy": ("numpy", "python-numpy", "python3-numpy"), "PIL": ("Pillow", "python-pillow", "python3-pil"),
+            "yaml": ("PyYAML", "python-yaml", "python3-yaml"),
+            "cryptography": ("cryptography", "python-cryptography", "python3-cryptography")}
 
-# what build.sh's check wants in the export (step_check)
+# what build.py's check wants in the export (step_check)
 EXPORT_DIRS = ["ex/Scenes", "ex/GameObject", "ex/MonoBehaviour", "ex/Texture2D", "ex/Sprite", "ex/AudioClip",
                "ex/Font", "ex/Resources/languages", "hs/Texture2D", "Assembly-CSharp"]
 EXPORT_FILE = "hs/Texture2D/atlas0_325.png"
 EXPORT_MARK = "hk3ds-export.json"
 
-# build.sh's steps and roughly how much of the time each takes (the rooms are the slow part)
+# build.py's steps and roughly how much of the time each takes (the rooms are the slow part)
 STEP_WEIGHTS = {"index": 3, "lookups": 1, "objects": 14, "rooms": 45, "install": 6, "pack": 14, "particles": 3,
                 "gamedata": 4, "compile": 0, "hd_copy": 1, "hd_rooms": 22, "hd_objects": 7, "hd_gamedata": 2,
                 "hd_compile": 0}
@@ -80,6 +91,82 @@ class Stopped(Exception):
     """The user pressed Stop."""
 
 
+# ---- the session log -------------------------------------------------------------------------------------------
+
+class Session:
+    """Everything that happens in a run, in work/logs/cia-builder-<date>.log, and (debug) live on stderr."""
+
+    def __init__(self, debug: bool = False):
+        self.debug = debug or bool(os.environ.get("HK3DS_DEBUG"))
+        folder = REPO / "work" / "logs"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            self.path: Optional[Path] = folder / time.strftime("cia-builder-%Y%m%d-%H%M%S.log")
+            self.file = open(self.path, "a", encoding="utf-8", errors="replace")
+        except OSError:
+            self.path, self.file = None, None
+        self.lock = threading.Lock()
+
+    def write(self, line: str, kind: str = "") -> None:
+        stamp = time.strftime("%H:%M:%S")
+        text = f"{stamp} {kind:<5} {line}" if kind else f"{stamp}       {line}"
+        with self.lock:
+            if self.file:
+                self.file.write(text + "\n")
+                self.file.flush()
+            if self.debug:
+                try:
+                    sys.stderr.write(text + "\n")
+                    sys.stderr.flush()
+                except (OSError, ValueError, AttributeError):    # pythonw: no console
+                    pass
+
+    def close(self) -> None:
+        if self.file:
+            self.file.close()
+
+
+def tool_version(command: List[str]) -> str:
+    try:
+        out = subprocess.run(command, capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW)
+        return (out.stdout or out.stderr).strip().splitlines()[0]
+    except (OSError, subprocess.SubprocessError, IndexError):
+        return "not found"
+
+
+def describe_system(session: Session, plan: "Plan") -> None:
+    w = session.write
+    w("==== HK3DS CIA Builder session", "info")
+    commit = None
+    kit_version = Path(plan.kit) / "VERSION"
+    if kit_version.is_file():
+        commit = "kit " + kit_version.read_text(errors="replace").strip()[:12]
+    elif (REPO / ".git").exists():
+        commit = "git " + tool_version(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"])
+    w(f"tool:      {REPO} ({commit or 'unknown commit'})", "info")
+    w(f"system:    {platform.platform()} ({platform.machine()}), {os.cpu_count()} cores, "
+      f"{builder.mb(available_memory())} memory free", "info")
+    w(f"python:    {sys.version.split()[0]} at {sys.executable}", "info")
+    for module, (pip, _, _) in PACKAGES.items():
+        try:
+            version = getattr(__import__(module), "__version__", "?")
+        except Exception as error:     # not installed, or broken
+            version = f"MISSING ({type(error).__name__})"
+        w(f"  {pip:<13} {version}", "info")
+    ffmpeg = find_ffmpeg()
+    w(f"ffmpeg:    {ffmpeg or 'not found'}" + (f" ({tool_version([ffmpeg, '-version'])})" if ffmpeg else ""), "info")
+    if WINDOWS:
+        w(f"long paths: {'on' if long_paths_enabled() else 'OFF'}", "info")
+    w(f"plan:      CIAs {', '.join(plan.editions)}; out {plan.out}; hkdata {plan.hkdata}; jobs {plan.jobs}; "
+      f"kit {plan.kit}; export again {plan.export_again}; debug {plan.debug}", "info")
+    for folder in {Path(plan.out), Path(plan.hkdata), REPO}:
+        try:
+            probe = folder if folder.exists() else folder.parent
+            w(f"disk:      {builder.mb(shutil.disk_usage(probe).free)} free at {folder}", "info")
+        except OSError:
+            pass
+
+
 # ---- the game --------------------------------------------------------------------------------------------------
 
 @dataclass
@@ -94,7 +181,7 @@ class Game:
 def find_game(path: Path) -> Game:
     """The Hollow Knight install (or its _Data folder, or its .exe / .x86_64)."""
     path = Path(path).expanduser()
-    if not path.exists():
+    if not str(path).strip() or not path.exists():
         raise FileNotFoundError(f"no file or folder {path}")
     path = path.resolve()
     if path.is_file():
@@ -148,45 +235,147 @@ def distro() -> str:
     return "arch" if "arch" in ids else "debian" if ("debian" in ids or "ubuntu" in ids) else "fedora" if "fedora" in ids else ""
 
 
+def find_ffmpeg() -> Optional[str]:
+    """ffmpeg on the PATH; on Windows also where winget and the usual zips put it (a new PATH needs a new window)."""
+    found = shutil.which("ffmpeg")
+    if found or not WINDOWS:
+        return found
+    local = os.environ.get("LOCALAPPDATA", "")
+    patterns = [os.path.join(local, "Microsoft", "WinGet", "Links", "ffmpeg.exe"),
+                os.path.join(local, "Microsoft", "WinGet", "Packages", "*FFmpeg*", "*", "bin", "ffmpeg.exe"),
+                os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "ffmpeg", "bin", "ffmpeg.exe"),
+                r"C:\ffmpeg\bin\ffmpeg.exe", str(builder.TOOL_DIR / "ffmpeg" / "bin" / "ffmpeg.exe"),
+                str(builder.TOOL_DIR / "ffmpeg" / "ffmpeg.exe")]
+    for pattern in patterns:
+        hits = sorted(glob.glob(pattern))
+        if hits:
+            return hits[-1]
+    return None
+
+
+def long_paths_enabled() -> bool:
+    """Windows: paths over 260 characters (the export's folders go deep) need this switch."""
+    if not WINDOWS:
+        return True
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem") as key:
+            return winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1
+    except OSError:
+        return False
+
+
+def missing_packages() -> List[str]:
+    import importlib.util
+    return [pip for module, (pip, _, _) in PACKAGES.items() if importlib.util.find_spec(module) is None]
+
+
+def install_packages(log: Log) -> bool:
+    """pip install the missing packages for this Python (Windows: no system package manager to ask)."""
+    packages = missing_packages()
+    if not packages:
+        return True
+    command = [sys.executable, "-m", "pip", "install", "--user", *packages]
+    log("Running " + " ".join(command))
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                               errors="replace", creationflags=NO_WINDOW)
+    for line in process.stdout:
+        if line.strip():
+            log("  " + line.rstrip())
+    return process.wait() == 0 and not missing_packages()
+
+
 def missing_requirements() -> List[str]:
     """What the conversion still needs, each with how to install it here."""
-    if platform.system() != "Linux":
-        return ["Linux: converting the game runs on Linux (on Windows: start this tool inside WSL, "
-                "README.md 'Building it')"]
-    import importlib.util
+    system = platform.system()
+    if system not in ("Linux", "Windows", "Darwin"):
+        return [f"{system}: the conversion runs on Windows, Linux or macOS"]
     kind = distro()
-    packages = {"numpy": ("numpy", "python-numpy", "python3-numpy"), "PIL": ("Pillow", "python-pillow", "python3-pil"),
-                "yaml": ("PyYAML", "python-yaml", "python3-yaml"),
-                "cryptography": ("cryptography", "python-cryptography", "python3-cryptography")}
     missing = []
-    for module, (pip, arch, deb) in packages.items():
-        if importlib.util.find_spec(module) is None:
-            how = {"arch": f"sudo pacman -S {arch}", "debian": f"sudo apt install {deb}"}.get(
-                kind, f"{Path(sys.executable).name} -m pip install {pip}")
-            missing.append(f"Python package {pip} for {sys.executable}: {how}")
-    for program, arch, deb in (("ffmpeg", "ffmpeg", "ffmpeg"), ("bash", "bash", "bash")):
-        if shutil.which(program) is None:
-            how = {"arch": f"sudo pacman -S {arch}", "debian": f"sudo apt install {deb}"}.get(kind, f"install {program}")
-            missing.append(f"{program}: {how}")
-    if not (REPO / "tools" / "build.sh").is_file():
+    for pip in missing_packages():
+        _, arch, deb = next(v for v in PACKAGES.values() if v[0] == pip)
+        how = {"arch": f"sudo pacman -S {arch}", "debian": f"sudo apt install {deb}"}.get(
+            kind, f'"{sys.executable}" -m pip install {pip}')
+        missing.append(f"Python package {pip}: {how}" + (" (or the Install button)" if WINDOWS else ""))
+    if find_ffmpeg() is None:
+        how = ("winget install Gyan.FFmpeg (in a terminal; then start this again), or ffmpeg.exe into "
+               "tools/cia_builder/ffmpeg/" if WINDOWS else
+               {"arch": "sudo pacman -S ffmpeg", "debian": "sudo apt install ffmpeg"}.get(kind, "install ffmpeg"))
+        missing.append(f"ffmpeg: {how}")
+    if WINDOWS and not long_paths_enabled():
+        missing.append("Windows long paths (the export's folders go deeper than 260 characters): in PowerShell as "
+                       "administrator, New-ItemProperty -Path HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem "
+                       "-Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force")
+    if not (REPO / "tools" / "build.py").is_file():
         missing.append(f"the converters: this tool must sit in the HK3DS repository (or the HK3DS-CIA-Builder "
-                       f"download), tools/cia_builder/; {REPO / 'tools' / 'build.sh'} isn't there")
+                       f"download), tools/cia_builder/; {REPO / 'tools' / 'build.py'} isn't there")
     return missing
+
+
+def available_memory() -> int:
+    if WINDOWS:
+        try:
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            status = Status()
+            status.dwLength = ctypes.sizeof(Status)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+            return int(status.ullAvailPhys)
+        except (OSError, AttributeError):
+            return 8 << 30
+    try:
+        return int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text()).group(1)) * 1024
+    except (OSError, AttributeError):
+        return 8 << 30
 
 
 def default_jobs() -> int:
     """Rooms converted at once: half the cores, and 2 GB of memory each (README: 1-2 GB)."""
     cores = os.cpu_count() or 2
-    try:
-        memory = int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text()).group(1)) * 1024
-    except (OSError, AttributeError):
-        memory = 8 << 30
-    return max(1, min(cores // 2, memory // (2 << 30), 8))
+    return max(1, min(cores // 2, available_memory() // (2 << 30), 8))
 
 
 def default_hkdata() -> Path:
     """README.md: hkdata next to the repository's folder."""
     return REPO.parent / "hkdata"
+
+
+# ---- processes -------------------------------------------------------------------------------------------------
+
+def start(command: List[str], **kwargs) -> subprocess.Popen:
+    """A process in its own group (so Stop ends it and everything it started), without a console window."""
+    if WINDOWS:
+        kwargs["creationflags"] = NO_WINDOW | NEW_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    return subprocess.Popen(command, **kwargs)
+
+
+def kill(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
+    if WINDOWS:
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True,
+                       creationflags=NO_WINDOW)
+        try:
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            pass
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(10)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass
 
 
 # ---- step 1: export ----------------------------------------------------------------------------------------------
@@ -197,6 +386,8 @@ def export_complete(hkdata: Path) -> bool:
 
 
 def cache_dir() -> Path:
+    if WINDOWS:
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "hk3ds"
     base = os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")
     return Path(base) / "hk3ds"
 
@@ -210,7 +401,8 @@ def find_assetripper(given: Optional[Path] = None) -> Optional[Path]:
 
 
 def download_assetripper(log: Log, progress: Progress, stop: threading.Event) -> Path:
-    key = (platform.system(), platform.machine().lower().replace("amd64", "x86_64"))
+    machine = platform.machine().lower().replace("amd64", "x86_64")
+    key = (platform.system(), machine)
     if key not in ASSETRIPPER_DOWNLOADS:
         raise OSError(f"no AssetRipper download for {key[0]} {key[1]} here: download it yourself "
                       f"(github.com/AssetRipper/AssetRipper/releases) and point the tool at {ASSETRIPPER_EXE}")
@@ -239,17 +431,27 @@ def download_assetripper(log: Log, progress: Progress, stop: threading.Event) ->
         raise OSError(f"the AssetRipper download doesn't match its checksum (sha256 {sha.hexdigest()})")
     if target.exists():
         shutil.rmtree(target)
-    with tarfile.open(archive) as tar:
-        if sys.version_info >= (3, 12):
-            tar.extractall(target, filter="data")
-        else:
-            for member in tar.getmembers():
-                if member.name.startswith(("/", "..")) or ".." in Path(member.name).parts:
-                    raise OSError(f"unexpected path in the AssetRipper archive: {member.name}")
-            tar.extractall(target)
+    target.mkdir(parents=True)
+    if file.endswith(".zip"):
+        with zipfile.ZipFile(archive) as z:
+            for name in z.namelist():
+                if name.startswith(("/", "\\")) or ".." in Path(name).parts:
+                    raise OSError(f"unexpected path in the AssetRipper archive: {name}")
+            z.extractall(target)
+    else:
+        with tarfile.open(archive) as tar:
+            if sys.version_info >= (3, 12):
+                tar.extractall(target, filter="data")
+            else:
+                for member in tar.getmembers():
+                    if member.name.startswith(("/", "..")) or ".." in Path(member.name).parts:
+                        raise OSError(f"unexpected path in the AssetRipper archive: {member.name}")
+                tar.extractall(target)
     archive.unlink()
     exe = target / ASSETRIPPER_EXE
-    exe.chmod(0o755)
+    if not WINDOWS:
+        exe.chmod(0o755)
+    log(f"  AssetRipper is in {target}")
     return exe
 
 
@@ -282,7 +484,8 @@ def find_texture_dir(primary: Path) -> Path:
     return best
 
 
-def export(game: Game, hkdata: Path, assetripper: Path, log: Log, progress: Progress, stop: threading.Event) -> None:
+def export(game: Game, hkdata: Path, assetripper: Path, log: Log, progress: Progress, stop: threading.Event,
+           session: Optional[Session] = None) -> None:
     hkdata.mkdir(parents=True, exist_ok=True)
     temp = hkdata / ".export"
     if temp.exists():
@@ -295,9 +498,12 @@ def export(game: Game, hkdata: Path, assetripper: Path, log: Log, progress: Prog
                       f"{builder.mb(free)} free (the conversion needs about 15 GB more after it)")
     port = free_port()
     command = [str(assetripper), "--port", str(port), "--headless", "--log-path", str(temp / "assetripper.log")]
+    if str(assetripper).endswith(".py"):          # a stand-in (the tests)
+        command.insert(0, sys.executable)
     log(f"Starting AssetRipper {ASSETRIPPER_VERSION} (headless, port {port})")
-    process = subprocess.Popen(command, cwd=str(temp), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               start_new_session=True)
+    if session:
+        session.write("command: " + " ".join(command), "cmd")
+    process = start(command, cwd=str(temp), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     lines: List[str] = []
 
     def read() -> None:
@@ -306,6 +512,8 @@ def export(game: Game, hkdata: Path, assetripper: Path, log: Log, progress: Prog
             if line:
                 lines.append(line)
                 del lines[:-400]
+                if session:
+                    session.write(line, "ar")
                 if re.match(r"(Import|Export|General|Processing) :", line):
                     progress("export", line[:160], -1)
 
@@ -360,6 +568,8 @@ def export(game: Game, hkdata: Path, assetripper: Path, log: Log, progress: Prog
     if not (assets / "Scenes").is_dir():
         raise RuntimeError(f"the Unity project export has no Assets/Scenes ({assets}): see {temp / 'assetripper.log'}")
     textures = find_texture_dir(temp / "primary")
+    if session:
+        session.write(f"textures from {textures}", "info")
     for old in ("ex", "Assembly-CSharp", "hs", "lookups", EXPORT_MARK):
         target = hkdata / old
         if target.is_dir():
@@ -385,18 +595,6 @@ def export(game: Game, hkdata: Path, assetripper: Path, log: Log, progress: Prog
     progress("export", "Export done", 1.0)
 
 
-def kill(process: subprocess.Popen) -> None:
-    if process.poll() is None:
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-            process.wait(10)
-        except (OSError, subprocess.TimeoutExpired):
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except OSError:
-                pass
-
-
 # ---- step 2: convert -----------------------------------------------------------------------------------------------
 
 def format_time(seconds: float) -> str:
@@ -409,7 +607,7 @@ def format_time(seconds: float) -> str:
 
 
 class BuildProgress:
-    """Follows tools/build.sh's output: '== step', '== step (done before)', '\\r  n/total  Room' and 'FAILED'."""
+    """Follows tools/build.py's output: '== step', '== step (done before)', '\\r  n/total  Room' and 'FAILED'."""
 
     def __init__(self, hd: bool):
         self.steps = STD_STEPS + (HD_STEPS if hd else [])
@@ -453,16 +651,22 @@ class BuildProgress:
 
 
 def convert(hkdata: Path, hd: bool, jobs: int, again: bool, log: Log, progress: Progress,
-            stop: threading.Event) -> None:
-    command = ["bash", str(REPO / "tools" / "build.sh"), "--no-compile", "--jobs", str(jobs)]
+            stop: threading.Event, session: Optional[Session] = None, verbose: bool = False) -> None:
+    command = [sys.executable, str(REPO / "tools" / "build.py"), "--no-compile", "--jobs", str(jobs)]
     if hd:
         command.append("--hd")
     if again:
         command += ["--from", "index"]       # a new export: AssetRipper's ids changed, so everything is redone
-    env = dict(os.environ, HKDATA=str(hkdata), PYTHON=sys.executable, PYTHONUNBUFFERED="1")
+    if verbose:
+        command.append("--verbose")          # every converter's output, as "| " lines: the session log, not the window
+    env = dict(os.environ, HKDATA=str(hkdata), PYTHON=sys.executable, PYTHONUNBUFFERED="1", PYTHONUTF8="1")
+    ffmpeg = find_ffmpeg()
+    if ffmpeg:
+        env["PATH"] = os.pathsep.join([str(Path(ffmpeg).parent), env.get("PATH", "")])
     log("Running " + " ".join(command[1:]))
-    process = subprocess.Popen(command, cwd=str(REPO), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               start_new_session=True)
+    if session:
+        session.write("command: " + " ".join(command), "cmd")
+    process = start(command, cwd=str(REPO), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     tracker = BuildProgress(hd)
     tail: List[str] = []
     buffer = b""
@@ -472,7 +676,7 @@ def convert(hkdata: Path, hd: bool, jobs: int, again: bool, log: Log, progress: 
             if stop.is_set():
                 kill(process)
                 raise Stopped()
-            chunk = process.stdout.read1(4096) if hasattr(process.stdout, "read1") else process.stdout.read(1)
+            chunk = process.stdout.read1(4096)
             if not chunk:
                 break
             buffer += chunk
@@ -482,6 +686,12 @@ def convert(hkdata: Path, hd: bool, jobs: int, again: bool, log: Log, progress: 
                 text = raw.decode("utf-8", "replace").rstrip()
                 if not text.strip():
                     continue
+                if text.startswith("| "):                   # a converter's own output (--verbose)
+                    if session:
+                        session.write(text[2:], "tool")
+                    continue
+                if session:
+                    session.write(text, "build")
                 tail.append(text)
                 del tail[:-60]
                 message = tracker.line(text)
@@ -499,8 +709,8 @@ def convert(hkdata: Path, hd: bool, jobs: int, again: bool, log: Log, progress: 
         kill(process)
     if code != 0:
         failed = next((t for t in reversed(tail) if t.startswith("FAILED")), None)
-        lines = [t for t in tail if not re.match(r"\s*\d+/\d+\s", t)][-18:]
-        raise RuntimeError((failed or f"tools/build.sh stopped (exit code {code})") + "\n" + "\n".join(lines)
+        lines = [t for t in tail if not re.match(r"\s*\d+/\d+\s", t) and not t.startswith("Fix that")][-18:]
+        raise RuntimeError((failed or f"tools/build.py stopped (exit code {code})") + "\n" + "\n".join(lines)
                            + "\nFix that and press Start again: it carries on from there.")
     progress("convert", "Conversion done", 1.0)
 
@@ -517,9 +727,57 @@ class Plan:
     kit: Path
     assetripper: Optional[Path] = None
     export_again: bool = False
+    debug: bool = False
 
 
-def run(plan: Plan, log: Log, progress: Progress, stop: threading.Event) -> List[Path]:
+@dataclass
+class Result:
+    cias: List[Path] = field(default_factory=list)
+    session_log: Optional[Path] = None
+
+
+def run(plan: Plan, log: Log, progress: Progress, stop: threading.Event, result: Optional[Result] = None) -> List[Path]:
+    """Steps 1-3. Everything goes to the session log too (result.session_log says where), and on stderr with debug."""
+    session = Session(plan.debug)
+    if result is not None:
+        result.session_log = session.path
+    outer_log, outer_progress = log, progress
+    last_progress = [""]
+
+    def log(line: str) -> None:              # noqa: F811 -- the caller's, plus the session log
+        session.write(line, "log")
+        outer_log(line)
+
+    def progress(stage: str, message: str, fraction: float) -> None:      # noqa: F811
+        if message != last_progress[0] and ": room " not in message:
+            session.write(f"[{stage}] {message}", "prog")
+        last_progress[0] = message
+        outer_progress(stage, message, fraction)
+
+    started = time.time()
+    try:
+        describe_system(session, plan)
+        if session.path:
+            log(f"Session log: {session.path}")
+        made = _run(plan, log, progress, stop, session)
+        if result is not None:
+            result.cias = made
+        return made
+    except Stopped:
+        session.write("stopped by the user", "info")
+        raise
+    except BaseException as error:
+        session.write(f"ERROR: {type(error).__name__}: {error}", "error")
+        session.write(traceback.format_exc(), "error")
+        if session.path:
+            error.args = (f"{error}\n\nSession log: {session.path}",) if error.args else error.args
+        raise
+    finally:
+        session.write(f"ended after {format_time(time.time() - started)}", "info")
+        session.close()
+
+
+def _run(plan: Plan, log: Log, progress: Progress, stop: threading.Event, session: Session) -> List[Path]:
     started = time.time()
     if not plan.editions:
         raise ValueError("pick at least one CIA to build")
@@ -529,6 +787,7 @@ def run(plan: Plan, log: Log, progress: Progress, stop: threading.Event) -> List
     kits = {}
     for edition in plan.editions:               # before hours of work: is the code there for each CIA?
         kits[edition] = builder.find_kit(plan.kit, edition)
+        session.write(builder.describe_kit(kits[edition]).replace("\n", " | "), "info")
         if not kits[edition].ok:
             raise RuntimeError(f"the code for the {builder.EDITIONS[edition].name.split(' (')[0]} CIA: "
                                + "; ".join(kits[edition].problems))
@@ -540,7 +799,7 @@ def run(plan: Plan, log: Log, progress: Progress, stop: threading.Event) -> List
         exe = find_assetripper(plan.assetripper)
         if exe is None or not exe.is_file():
             exe = download_assetripper(log, progress, stop)
-        export(game, hkdata, exe, log, progress, stop)
+        export(game, hkdata, exe, log, progress, stop, session)
     else:
         mark = hkdata / EXPORT_MARK
         source = json.loads(mark.read_text()).get("game") if mark.is_file() else None
@@ -548,13 +807,14 @@ def run(plan: Plan, log: Log, progress: Progress, stop: threading.Event) -> List
         if source and Path(source) != game.data:
             log(f"  note: that export came from {source}, not {game.data}; tick 'Export again' to redo it")
         progress("export", "Export: done before", 1.0)
-    convert(hkdata, "hd" in plan.editions, plan.jobs, again, log, progress, stop)
+    convert(hkdata, "hd" in plan.editions, plan.jobs, again, log, progress, stop, session, verbose=True)
     made = []
     for index, edition in enumerate(plan.editions):
         if stop.is_set():
             raise Stopped()
         ed = builder.EDITIONS[edition]
         data = builder.inspect_data(REPO / ed.romfs)
+        session.write(builder.describe_data(data).replace("\n", " | "), "info")
         if not data.ok:
             raise RuntimeError(f"{ed.romfs}/ after the conversion: " + "; ".join(data.problems))
         kit = builder.find_kit(plan.kit, edition)
@@ -584,21 +844,26 @@ def main(argv=None) -> int:
     parser.add_argument("--kit", type=Path, default=builder.default_kit(), help="the code (default: %(default)s)")
     parser.add_argument("--assetripper", type=Path, help=f"your own {ASSETRIPPER_EXE} (default: downloaded)")
     parser.add_argument("--export-again", action="store_true", help="export the game again even if hkdata has it")
+    parser.add_argument("--debug", action="store_true", help="show the whole session log here, live")
+    parser.add_argument("--install-packages", action="store_true", help="pip install the missing Python packages")
     args = parser.parse_args(argv)
+    if args.install_packages and not install_packages(print):
+        return 1
     editions = [e for e, on in (("std", args.std), ("hd", args.hd)) if on] or ["std"]
     stop = threading.Event()
     last = [""]
 
     def progress(stage: str, message: str, fraction: float) -> None:
-        if message != last[0] and ": room " in message:
+        if message != last[0] and ": room " in message and not args.debug:
             print(f"\r{fraction * 100:5.1f}% {message[:110]:<110}", end="", flush=True)
         last[0] = message
 
     def log(line: str) -> None:
-        print("\r" + line, flush=True)
+        if not args.debug:              # (with --debug the session log shows it already)
+            print("\r" + line, flush=True)
 
     plan = Plan(game=args.game, editions=editions, out=args.out, hkdata=args.hkdata, jobs=max(1, args.jobs),
-                kit=args.kit, assetripper=args.assetripper, export_again=args.export_again)
+                kit=args.kit, assetripper=args.assetripper, export_again=args.export_again, debug=args.debug)
     try:
         for path in run(plan, log, progress, stop):
             print(f"CIA: {path}")

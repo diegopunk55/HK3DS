@@ -13,6 +13,36 @@ KNIGHT_ATLAS = os.environ.get('KNIGHT_ATLAS', f'{ROOT}/hs/Texture2D/atlas0_325.p
 # into $HKDATA/lookups/; the copies in tools/data are the ones the repository was built with, used when there are none.
 LOOKUPS = f'{ROOT}/lookups'
 TOOLS_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
+
+
+def _grep_walk(root, suffixes):
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in filenames:
+            if name.endswith(suffixes):
+                yield f'{dirpath}/{name}'.replace('\\', '/')
+
+
+def grep_files(pattern, suffixes, root=None):
+    """grep -rlE PATTERN --include=*SUFFIX ROOT, in Python (Windows has no grep): the files that match, as
+    '<root>/<path>'. pattern is a regular expression (bytes or str); suffixes like ('.unity',)."""
+    rx = re.compile(pattern.encode() if isinstance(pattern, str) else pattern)
+    out = []
+    for path in _grep_walk(root or EX, tuple(suffixes)):
+        with open(path, 'rb') as f:
+            if rx.search(f.read()):
+                out.append(path)
+    return out
+
+
+def grep_matches(pattern, suffixes, root=None):
+    """grep -roE PATTERN --include=... ROOT: '<file>:<match>' for every match, like grep -o prints them."""
+    rx = re.compile(pattern.encode() if isinstance(pattern, str) else pattern)
+    out = []
+    for path in _grep_walk(root or EX, tuple(suffixes)):
+        with open(path, 'rb') as f:
+            for m in rx.finditer(f.read()):
+                out.append(f"{path}:{m.group(0).decode('utf-8', 'replace')}")
+    return out
 def lookup_path(name):
     p = os.path.join(LOOKUPS, name)
     return p if os.path.exists(p) else os.path.join(TOOLS_DATA, name)
