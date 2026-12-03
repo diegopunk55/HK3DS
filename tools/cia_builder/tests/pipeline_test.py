@@ -101,6 +101,7 @@ def main() -> int:
         probe = json.loads((hkdata / "winshim_probe.json").read_text(encoding="utf-8"))
         check("\\" not in json.dumps(probe, ensure_ascii=False), f"converters see paths with '/' ({probe})")
         check(probe["join"] == "a/b", "os.path.join gives a/b")
+        check(probe["relpath"] == "ex/Scenes", "os.path.relpath gives ex/Scenes (index_export.py's paths)")
         print("All checks passed.", flush=True)
         return 0
     finally:

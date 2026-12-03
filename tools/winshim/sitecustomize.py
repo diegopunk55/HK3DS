@@ -17,6 +17,9 @@ import glob
 import io
 import os
 import sys
+import threading
+
+_depth = threading.local()
 
 
 def _slashes(value):
@@ -28,9 +31,17 @@ def _slashes(value):
 
 
 def _wrap_path_function(function):
+    """Forward slashes for the caller. os.path's own functions call each other (relpath calls abspath and splits on
+    '\\'): those inner calls get the original answer, so only the outermost call is changed."""
     @functools.wraps(function)
     def wrapper(*args, **kwargs):
-        return _slashes(function(*args, **kwargs))
+        depth = getattr(_depth, "n", 0)
+        _depth.n = depth + 1
+        try:
+            result = function(*args, **kwargs)
+        finally:
+            _depth.n = depth
+        return result if depth else _slashes(result)
     return wrapper
 
 
