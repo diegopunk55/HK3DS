@@ -9,7 +9,7 @@ clip's name matches the object's name ("Splat Explode Orange" -> splat_explode_o
    find_clip(object name, sprite guid) -> {'len', 'loop', 'cv': [{'p': path, 'a': attr, 'k': [[t, v], ...]}],
                                             'spr': [[t, sprite guid], ...] (when the clip flips sprites)} or None"""
 import os, re, glob, pickle, functools
-from hkcommon import EX, ROOT
+from hkcommon import EX, ROOT, save_cache
 
 ATTRS = {('m_Color.r', '212'): 'r', ('m_Color.g', '212'): 'g', ('m_Color.b', '212'): 'b', ('m_Color.a', '212'): 'a',
          ('m_IsActive', '1'): 'act', ('m_Enabled', '212'): 'en'}
@@ -60,7 +60,7 @@ def index():
     for f in sorted(glob.glob(f'{EX}/AnimationClip/*.anim')):
         try: clips.append(parse_clip(f))
         except Exception: pass
-    pickle.dump(clips, open(cache, 'wb'))
+    save_cache(clips, cache)
     return clips
 
 def norm(s): return re.sub(r'[^a-z0-9]', '', str(s).lower())

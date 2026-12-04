@@ -1,5 +1,5 @@
 # Shared helpers for reading the AssetRipper export of Hollow Knight.
-import re, os, glob, pickle, math, functools, json
+import re, os, glob, pickle, math, functools, json, time
 import yaml
 Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 ROOT = os.environ.get('HKDATA', 'hkdata')
@@ -13,6 +13,45 @@ KNIGHT_ATLAS = os.environ.get('KNIGHT_ATLAS', f'{ROOT}/hs/Texture2D/atlas0_325.p
 # into $HKDATA/lookups/; the copies in tools/data are the ones the repository was built with, used when there are none.
 LOOKUPS = f'{ROOT}/lookups'
 TOOLS_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
+
+
+def publish(tmp, final):
+    """Moves a finished temporary file into place, all at once (readers never see half a file). Rooms converted side
+    by side (--jobs) can make the same shared file (a sound, a cache): on Windows, replacing a file that another
+    process has open, or that the antivirus is scanning, is refused ([WinError 5]). Then the other process's copy,
+    made from the same source, stays and this one is dropped. True when this one went into place."""
+    for attempt in range(40):
+        try:
+            os.replace(tmp, final)
+            return True
+        except PermissionError:
+            if os.path.exists(final):
+                remove_retrying(tmp)
+                return False
+            time.sleep(0.05 * (attempt + 1))         # the temporary file itself is busy (being scanned): wait
+    os.replace(tmp, final)
+    return True
+
+
+def remove_retrying(path):
+    """os.remove, waiting out a Windows lock (an antivirus scan); a file already gone is fine"""
+    for attempt in range(40):
+        try:
+            os.remove(path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            time.sleep(0.05 * (attempt + 1))
+    os.remove(path)
+
+
+def save_cache(obj, cache):
+    """pickle obj to cache through publish(): converters running side by side may all build the same cache"""
+    tmp = f'{cache}.{os.getpid()}.tmp'
+    with open(tmp, 'wb') as fp:
+        pickle.dump(obj, fp)
+    publish(tmp, cache)
 
 
 def _grep_walk(root, suffixes):
@@ -94,7 +133,7 @@ def metamap(folder):
     for m in glob.glob(f'{EX}/{folder}/*.meta'):
         r = re.search(r'guid: ([0-9a-f]+)', open(m).read(2000))
         if r: g[r.group(1)] = m[:-5]
-    pickle.dump(g, open(cache, 'wb'))
+    save_cache(g, cache)
     return g
 
 @functools.lru_cache(None)

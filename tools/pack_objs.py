@@ -5,7 +5,7 @@ For each room: romfs/rooms/<Room>.obj (zlib-wrapped JSON) and <Room>_objs.spr (e
 room's objects use, named "<guid8>:<clip>"), plus romfs/sfx/<clip>.pcm (22050 Hz mono s16) for audio the FSMs play."""
 import sys, os, json, zlib, struct, subprocess
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hkcommon import metamap, EX
+from hkcommon import metamap, EX, publish, remove_retrying
 from build_sprites import SpriteSet
 from tk2d import load_library
 
@@ -30,11 +30,11 @@ def convert_audio(names, sfxdir):
         out = f'{sfxdir}/{nm}.pcm'
         if os.path.exists(out) or nm not in am: continue
         src = f'{EX}/AudioClip/{am[nm]}'
-        tmp = f'{out}.{os.getpid()}.tmp'     # rooms packed side by side (build.sh --jobs) can share a sound: write, then rename
+        tmp = f'{out}.{os.getpid()}.tmp'     # rooms packed side by side (--jobs) can share a sound: write, then publish
         r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', src, '-ac', '1', '-ar', '22050', '-f', 's16le', tmp])
-        if r.returncode == 0: os.replace(tmp, out); n += 1
+        if r.returncode == 0: n += publish(tmp, out)    # (another room may have made it meanwhile: that copy stays)
         else:
-            if os.path.exists(tmp): os.remove(tmp)
+            remove_retrying(tmp)
             sys.exit(f'ffmpeg could not convert {src}')
     return n
 

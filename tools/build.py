@@ -360,7 +360,8 @@ def step_index(log):
         return False
     # the caches the converters would otherwise make on first use, made here once
     return py(log, "-c", "import hkcommon as H, uanim\n"
-              "for f in ('AudioClip', 'GameObject', 'Material', 'MonoBehaviour', 'Sprite', 'Texture2D'): "
+              "for f in ('AudioClip', 'AudioMixer', 'AudioMixerController', 'GameObject', 'Material', 'MonoBehaviour', "
+              "'Shader', 'Sprite', 'Texture2D'): "
               "print(f, len(H.metamap(f)))\nuanim.index()", cwd=T)
 
 
